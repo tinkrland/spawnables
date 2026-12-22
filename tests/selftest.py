@@ -73,7 +73,8 @@ class TestPlan(unittest.TestCase):
         got = plan("nintendo-switch", "virtualised")
         self.assertFalse(got["ok"])
         self.assertEqual(got["gate"], "own-keys-required")
-        self.assertIn("physically own", " ".join(got["refusals"]))
+        self.assertIn("physically own", got["refusals"][0],
+                      "the gate is the reason the plan fails, so it leads the refusals")
 
     def test_both_switch_engines_are_named_with_their_lineage(self):
         engines = E.get("nintendo-switch")["virtualised"]["engines"]

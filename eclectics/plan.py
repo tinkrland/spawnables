@@ -65,7 +65,8 @@ def plan(name, mode, wants=None):
         out["seed_format"] = spec["seed_format"]
     if spec.get("gate"):
         out["gate"] = spec["gate"]
-        out["refusals"].append(E.REFUSED[spec["gate"]])
+        # the gate is the reason the plan cannot proceed, so it leads; the rest is commentary
+        out["refusals"].insert(0, E.REFUSED[spec["gate"]])
         out["ok"] = False
     for why in spec.get("refused", []):
         out["warnings"].append(why)

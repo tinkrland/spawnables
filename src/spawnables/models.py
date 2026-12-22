@@ -27,7 +27,8 @@ class UserOrder:
     username: str
     full_name: str = ""
     admin: bool = False
-    rice: dict | None = None  # {"rice_id": ...} from the rices catalog
+    rice: dict | None = None
+    session: dict = field(default_factory=dict)  # {"rice_id": ...} from the rices catalog
 
 
 @dataclass
@@ -88,6 +89,10 @@ class MachineOrder:
     apps: list = field(default_factory=list)  # list[AppOrder]
     services: list = field(default_factory=list)  # self-hosted services, e.g. penpot
     rice: dict | None = None
+    # what the guest keeps across a stop: {"browser": "chromium", "relaunch": true,
+    # "service": "github", "marker_url": ..., "credential_ref": ..., "twofa_ref": ...}.
+    # the profile is the session; see session.py for what survives pause, freeze and burn.
+    session: dict = field(default_factory=dict)
     users: list = field(default_factory=list)  # list[UserOrder]; os accounts
     grants: list = field(default_factory=list)  # list[GrantOrder]; agent access
     agent_bridge: dict = field(default_factory=dict)

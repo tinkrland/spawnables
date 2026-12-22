@@ -3858,6 +3858,141 @@ class TestPhoneEdges(unittest.TestCase):
         self.assertIn("mac", {i[0] for i in issues})
 
 
+from spawnables import lifecycle
+from spawnables import session as session_mod
+
+
+class _Stub(BaseAdapter):
+    """the smallest adapter a lifecycle verb will accept: every call is a no-op."""
+
+    caps = Capabilities(pause=True, freeze=True, exec=True)
+
+    def exec(self, cmd, timeout=300):
+        return ExecResult(0, b"", b"")
+
+    def stop(self):
+        pass
+
+    def start(self):
+        pass
+
+    def snapshot_full(self, sid):
+        pass
+
+    def snapshot_restore(self, sid):
+        pass
+
+
+class TestSessionContinuity(unittest.TestCase):
+    """the profile is on disk, the session is the service's call - and nothing here claims more."""
+
+    def test_every_browser_has_a_profile_and_a_process(self):
+        for name, spec in session_mod.BROWSERS.items():
+            self.assertTrue(spec["profile"], name)
+            self.assertTrue(spec["process"], name)
+        with self.assertRaises(session_mod.SessionError):
+            session_mod.browser("netscape")
+
+    def test_the_flush_is_a_graceful_quit_then_a_wait_then_a_sync(self):
+        steps = [s["step"] for s in session_mod.persist_steps("brave")]
+        self.assertEqual(steps, ["quit-gracefully", "wait-for-flush", "sync-disk", "assert-profile"])
+        runs = " ".join(s["run"] for s in session_mod.persist_steps("brave"))
+        self.assertIn("-TERM", runs)
+        self.assertNotIn("-KILL", runs, "a kill loses the cookies, which defeats the step")
+
+    def test_persist_and_restore_point_at_the_same_profile(self):
+        persist = " ".join(s["run"] for s in session_mod.persist_steps("firefox"))
+        restore = " ".join(s["run"] for s in session_mod.restore_steps("firefox"))
+        self.assertIn("~/.mozilla/firefox", persist)
+        self.assertIn("~/.mozilla/firefox", restore)
+
+    def test_a_check_without_a_marker_refuses_to_report_success(self):
+        got = session_mod.check("github", None)
+        self.assertFalse(got["checked"])
+        self.assertIn("not a session", got["why"])
+
+    def test_a_marker_makes_the_check_real(self):
+        got = session_mod.check("github", "https://github.com/settings/profile")
+        self.assertTrue(got["checked"])
+        self.assertIn("login page", got["means"])
+
+    def test_reauth_needs_a_reference_not_a_password(self):
+        with self.assertRaises(session_mod.SessionError):
+            session_mod.reauth("github", None)
+        got = session_mod.reauth("github", "gh-login", "gh-totp")
+        self.assertEqual(got["credential"], "@@vault:gh-login@@")
+        self.assertIn("a code travels", got["twofa"]["rule"])
+
+    def test_what_survives_is_stated_per_verb(self):
+        self.assertTrue(session_mod.SURVIVES["pause"]["profile"])
+        self.assertFalse(session_mod.SURVIVES["freeze"]["ram"])
+        self.assertFalse(session_mod.SURVIVES["burn"]["profile"])
+
+    def test_the_plan_is_honest_about_being_unverified(self):
+        got = session_mod.plan(browser_name="chromium", service="github")
+        self.assertFalse(got["verified"])
+        self.assertTrue(got["why_unverified"])
+        self.assertIsNone(got["reauth"], "no reference means no re-auth plan, not a fake one")
+
+    def test_the_limits_name_the_sigkill_and_the_ip_bound_case(self):
+        joined = " ".join(session_mod.LIMITS)
+        self.assertIn("sigkill", joined)
+        self.assertIn("ip-bound", joined)
+
+
+class TestLifecycleRunsTheFlush(unittest.TestCase):
+    def test_freeze_flushes_before_the_snapshot_and_thaw_checks_after(self):
+        order = MachineOrder(id="o1", name="sess", base_image="mint", timezone="utc",
+                                     session={"browser": "chromium"})
+        calls = []
+
+        class A(BaseAdapter):
+            caps = Capabilities(pause=True, freeze=True, exec=True)
+            def exec(self, cmd, timeout=300):
+                calls.append(("exec", cmd))
+                return ExecResult(0, b"ok", b"")
+
+            def snapshot_full(self, sid):
+                calls.append(("snapshot", sid))
+
+            def snapshot_restore(self, sid):
+                calls.append(("restore", sid))
+
+            def stop(self):
+                pass
+
+            def start(self):
+                pass
+
+        m = lifecycle.Machine(order, A())
+        m.state = "live"
+        m.freeze(snapshot_id="s1")
+        m.thaw(snapshot_id="s1")
+        kinds = [c[0] for c in calls]
+        first_snapshot = kinds.index("snapshot")
+        self.assertTrue(all(k == "exec" for k in kinds[:first_snapshot]),
+                        "every flush step has to run before the disk is captured")
+        self.assertIn("exec", kinds[first_snapshot:], "thaw runs the restore check")
+        self.assertEqual(len(m.session_log), 2)
+        self.assertEqual(m.session_log[0]["at"], "freeze")
+        self.assertEqual(m.session_log[1]["at"], "thaw")
+
+    def test_a_thaw_does_not_claim_the_session_resumed(self):
+        order = MachineOrder(id="o2", name="sess2", base_image="mint", timezone="utc")
+        m = lifecycle.Machine(order, _Stub())
+        m.state = "frozen"
+        said = m.thaw(snapshot_id="s2")
+        self.assertIn("booted", said)
+        self.assertNotIn("exact session resumed", said)
+
+    def test_no_browser_declared_means_no_flush_and_no_log(self):
+        order = MachineOrder(id="o3", name="sess3", base_image="mint", timezone="utc")
+        m = lifecycle.Machine(order, _Stub())
+        m.state = "live"
+        m.freeze(snapshot_id="s3")
+        self.assertEqual(getattr(m, "session_log", []), [])
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"])
     result = unittest.TextTestRunner(verbosity=0).run(suite)

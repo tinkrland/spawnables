@@ -28,6 +28,40 @@ class Machine:
 
     # -- plumbing ----------------------------------------------------------
 
+    def _persist_session(self, moment):
+        """flush the browser profile before a freeze, check it after a thaw.
+
+        best-effort by design: a guest with no exec bridge, or no browser declared on the order,
+        gets a log entry that says so rather than a promise that the session survived. the flush
+        has to happen while the guest is still running, which is why it runs before the snapshot
+        and not after it.
+        """
+        from . import session as session_mod
+        want = getattr(self.order, "session", None) or {}
+        name = want.get("browser") if isinstance(want, dict) else None
+        if not name:
+            return
+        self.session_log = getattr(self, "session_log", [])
+        entry = {"at": moment, "browser": name, "steps": [], "profile": None}
+        if not hasattr(self.adapter, "exec"):
+            entry["skipped"] = "this guest has no exec bridge to flush a profile with"
+            self.session_log.append(entry)
+            return
+        try:
+            spec = session_mod.browser(name)
+            steps = (session_mod.persist_steps(name) if moment == "freeze"
+                     else session_mod.restore_steps(name))
+            for step in steps:
+                r = self.adapter.exec(step["run"], timeout=60)
+                entry["steps"].append({"step": step["step"], "exit": getattr(r, "exit_code", None),
+                                       "out": (getattr(r, "stdout", b"") or b"")[-200:].decode(
+                                           "utf-8", "replace") if isinstance(
+                                           getattr(r, "stdout", b""), bytes) else None})
+            entry["profile"] = spec["profile"]
+        except Exception as exc:
+            entry["error"] = f"{type(exc).__name__}: {exc}"
+        self.session_log.append(entry)
+
     def _keep_devopts(self, moment):
         """a resumed or restored phone can come back with adb off, which silently kills every verb in
         surface.py. read each setting back, repair what drifted, read it again, and say what is true.
@@ -149,6 +183,7 @@ class Machine:
         if not self._once("freeze", idempotency_key):
             return "already-applied"
         sid = snapshot_id or "manual"
+        self._persist_session("freeze")
         self.adapter.snapshot_full(sid)
         self.state = "frozen"
         return f"frozen: session saved as {sid}"
@@ -160,7 +195,11 @@ class Machine:
         self.adapter.snapshot_restore(snapshot_id or "fresh-point")
         self.state = "live"
         self._keep_devopts("thaw")
-        return "live: exact session resumed"
+        self._persist_session("thaw")
+        # a thaw is a boot, not a resumed ram image: the disk is exact, the session is the
+        # service's call, and saying "exact session resumed" was the one word too many
+        return ("live: disk restored and the guest booted; the profile is on disk, the session is "
+                "whatever the service still believes")
 
     def export(self, flavor="data-only", idempotency_key=None):
         """flavor: data-only (home dir) | full (the machine file itself)."""

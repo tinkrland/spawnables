@@ -34,6 +34,21 @@ every entry states both, with a status: **built**, **planned**, or **refused** -
 natively, a modern console is mostly network services (remote play) or nothing, and a modded one speaking ssh has stopped being eclectic: at that point it is an ordinary guest. devkit access is a licensing conversation, not a feature.
 virtually, the emulator is the mechanism and **the software is the subject**. a switch-only idle game is the example - not because we want to play it, but because it is *only reachable there*: its save format, its economy numbers, its event timing, its updates. the point is to reach the code and the data, not to watch the frames.
 
+**chromebook - native: built-able now. virtualised: refused for chromeos, planned for chromiumos.**
+natively it is the cheapest keyboard-bearing guest we can hand an agent, and it has two surfaces rather than one: developer mode exposes the crostini linux container (ssh in, so the whole shell vocabulary applies) and android apps over adb (so the four device-surface verbs apply unchanged). chromeos itself has no agent-facing api, and it does not need one: the container and adb are the surfaces, and a chromebook that has both is a laptop and a phone in one chassis. that is also why it belongs in this lane rather than the desktop one - it is reached the way we reach a phone, not the way we reach a pc.
+virtually, refuse the honest version: chromeos proper is not licensable for a vm, chromeos flex does not boot as a vm at all (it lacks the kernel modules - a real property of flex, not a configuration we have not found yet), and flex ships no android runtime, so even a flex guest that booted would give chrome plus a linux container and nothing else. chromiumos builds can run in a vm but they are not chromeos and saying so would be the drift this lane exists to avoid. android-app testing on a chromebook therefore stays native-only over adb, and the virtualised half stays planned for the browser+linux surface alone.
+
+**nintendo ds - native: no. virtualised: yes, melonds on windows and linux.**
+natively there is no transport: a ds has no usb data link, and reading a cart is a flashcart plus a human, which is the same "replugging is a human action" limit as the ipod. so the virtualised half is the whole lane, and melonds is the mechanism: open source, aimed at accuracy rather than speed, builds for windows and linux (macos too), and it needs an opengl context whether or not anyone is watching, which is the gpu requirement this file already warns about.
+the fixture detail that matters: **seed a `.sav`, not a savestate.** melonds reads and writes raw save files that other emulators also read, and it supports per-title paths for saves and savestates, but its savestates do not include the virtual sd card, so a savestate is an incomplete fixture while a `.sav` is a complete one. the verb set is the one this file defines: seed the `.sav`, advance a declared number of frames or in-game ticks, read the save back, diff it.
+status planned, and the gap is named: melonds has no upstream headless cli, so "advance n frames" needs either the libretro core or a frame-limited run driven from outside. until that is driven without a human, the entry is a plan with a mechanism, not a fixture. local wireless between two melonds instances is partial and is not claimed here.
+
+**nintendo switch - native: no. virtualised: eden and ryubing, both planned, both gated on your own keys.**
+two live forks, because the upstreams are gone: **eden** is a yuzu fork (gplv3, stable and nightly channels, builds for windows, linux, macos, android and freebsd) and **ryubing** is a ryujinx fork (the original was discontinued in october 2024; c#/.net, windows and linux builds, portable mode, and an ldn server for pseudo-online play).
+the gate is ownership, and it is the borrowed-identity rule wearing a different hat: both need `prod.keys` and firmware dumped from a console you physically own. without that there is nothing to run, so "borrow someone's keys" is refused here the same way borrowed sims are refused in comms. that is not a moral caveat, it is the reason the entry cannot be handed to an arbitrary job.
+the honest weak point is determinism, not performance. switch emulation is not cycle-accurate, and an idle game's offline progress is a function of elapsed time, so the same seed plus the same ticks will drift unless the clock story is declared and the emulator's timing is pinned to it. ryujinx carried a headless build upstream, which is the thing to check in ryubing before any scripted run is claimed - verify it, do not assume the fork kept it.
+status planned for both. the difference between them is not accuracy we have measured, so the card must not imply one is the truthful one until a fixture says so.
+
 ## what the virtualised half is actually for: software under test
 
 the owner's clarification, because an earlier draft drifted into "can we play it": **this is testing the software and its data, not running a game.** an idle game is a convenient example precisely because it is the *least* engine-ish workload there is - almost all of its behaviour is state that sits in a file, changes on a timer, and can be read afterwards.
@@ -76,3 +91,15 @@ that is what "testing something in that game" means here, and it is the same sha
 - for the virtualised half: does the owner supply firmware and keys, or is the entry refused until they do?
 - do we support a vendor app's exports (backups, health data) as a bridge for devices we cannot reach, like the watch?
 - for software under test: is the deliverable a saved file we hand back, or a loop we keep running under supervision?
+
+## the entries, as a table
+
+| entry | native | virtualised | status |
+|---|---|---|---|
+| ipod classic | usb mass storage + itunesdb (libgpod) | not applicable | built |
+| ipod touch / ios ipod | libimobiledevice: backup, photos, logs | no | limited |
+| apple watch | refused: no data transport, the phone is the actor | refused: no watchos to emulate | refused |
+| chromebook | crostini shell over ssh + android over adb | chromeos refused, chromiumos planned for browser+linux | built-able / planned |
+| nintendo ds | no transport | melonds on windows and linux, seeded by `.sav` | planned |
+| nintendo switch | no | eden (yuzu fork) and ryubing (ryujinx fork), own keys required | planned |
+| consoles generally | case by case, mostly network services | the emulator is the mechanism, the software is the subject | planned |

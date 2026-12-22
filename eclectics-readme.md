@@ -28,6 +28,10 @@ every entry states both, with a status: **built**, **planned**, or **refused** -
 
 **ipod touch / any ios ipod - native: limited. virtualised: no.** `libimobiledevice` gives backup, photos, crash logs and container inspection. it does not give music sync, because that moved into apple's own service. the card says exactly that instead of claiming parity with the classic.
 
+**kindle - native: built. virtualised: refused, with the app as the other lane.**
+natively it is an ipod classic with a different database: usb mass storage, `documents/` for the books, and `documents/<book>.sdr/` for the sidecars that hold position and annotations. that sidecar is the fixture - the book is a file, the *reading* is a state - and `documents/My Clippings.txt` is the cheap read for highlights because it is plain text a human already asked for. a jailbroken reader exposes `mnt/us` as the root, which is why `system/` config is only reachable on one.
+virtually there is nothing to run: the reader firmware is not licensable and there is no reader os to boot, so the hardware half is refused. the app half is not: the kindle app on an android guest or a phone is an ordinary app, so it gets the four device verbs like any other. what neither half does is open a store book: file access is not reading access, because those files are encrypted.
+
 **apple watch - native: refused. virtualised: refused.** no usb data transport, no public pairing api: `watchconnectivity` runs inside an ios app on the paired iphone, so the *phone* is the actor and the agent has no verbs of its own. there is also no legitimate watchos to emulate. the only honest lane is reading an export the phone already produces. this is the modem-less "software esim" mistake wearing a watch strap, and refusal is the correct answer.
 
 **consoles - native: case by case. virtualised: yes, later, and this is the interesting half.**
@@ -119,6 +123,7 @@ which is the difference between "a chromebook can tap" and "a chromebook in a vm
 | ipod classic | usb mass storage + itunesdb (libgpod) | not applicable | built |
 | ipod touch / ios ipod | libimobiledevice: backup, photos, logs | no | limited |
 | apple watch | refused: no data transport, the phone is the actor | refused: no watchos to emulate | refused |
+| kindle | usb mass storage: books, `.sdr` sidecars, My Clippings | refused: no licensable reader os; the app runs on android | built / refused |
 | chromebook | crostini shell over ssh + android over adb | chromeos refused, chromiumos planned for browser+linux | built-able / planned |
 | nintendo ds | no transport | melonds on windows and linux, seeded by `.sav` | planned |
 | nintendo switch | no | eden (yuzu fork) and ryubing (ryujinx fork), own keys required | planned |

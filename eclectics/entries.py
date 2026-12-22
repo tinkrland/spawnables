@@ -75,6 +75,27 @@ ENTRIES = {
         "virtualised": {"status": "refused", "why": REFUSED["no-legitimate-os"]},
         "refused": ["music sync: it moved into apple's own service, so parity is not claimed"],
     },
+    "kindle": {
+        "what": "an e-reader: usb mass storage with books, sidecars and clippings on it",
+        "native": {"status": "built", "transport": "usb mass storage",
+                   "verbsets": ["shell"],
+                   "verbs": ["list_books", "add_book", "pull_highlights", "pull_position",
+                             "eject"],
+                   "surfaces": {
+                       "files": "documents/ holds the books; system/ holds config on a jailbroken "
+                                "one, mnt/us is the root then",
+                       "sidecars": "documents/<book>.sdr/ is where the reader keeps position and "
+                                   "annotations, so the .sdr is the fixture and the book is not",
+                       "clippings": "documents/My Clippings.txt is the human-readable tail of every "
+                                    "highlight, which is a cheaper read than parsing sidecars",
+                   }},
+        "virtualised": {"status": "refused", "why": REFUSED["no-legitimate-os"],
+                        "app_level": {"status": "built", "how": "the kindle app on an android guest "
+                                                               "or phone: the four device verbs, "
+                                                               "same as any other app"}},
+        "refused": ["file access is not reading access: store books are encrypted, so the verbs "
+                    "above move files and read positions rather than open a drm'd book"],
+    },
     "apple-watch": {
         "what": "a watch whose only api lives inside a paired iphone's app",
         "native": {"status": "refused", "why": REFUSED["phone-is-the-actor"]},

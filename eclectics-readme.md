@@ -92,6 +92,26 @@ that is what "testing something in that game" means here, and it is the same sha
 - do we support a vendor app's exports (backups, health data) as a bridge for devices we cannot reach, like the watch?
 - for software under test: is the deliverable a saved file we hand back, or a loop we keep running under supervision?
 
+## the lane as code
+
+the prose above is the argument; `eclectics/` is the same content as data, so a caller can ask
+instead of reading.
+
+```
+./bin/eclectics list                          # every entry, both modes, one line each
+./bin/eclectics plan chromebook --want tap_text   # ok: shell + the four device verbs
+./bin/eclectics plan apple-watch               # refused, in words, exit 1
+./bin/eclectics plan nintendo-switch --mode virtualised   # gated on your own keys
+./bin/eclectics card                          # the vocabulary and the refusals, as json
+```
+
+the vocabulary is fixed on purpose: two modes (`native`, `virtualised`), five statuses (`built`,
+`limited`, `planned`, `refused`, `not-applicable`), three verb sets (`shell`, `device`, `fixture`).
+a mode that is refused says why, a planned entry comes back with a warning that it is planned rather
+than built, and a time-dependent entry gets the clock-story warning whether or not anyone asks for
+it. `plan(entry, mode, wants=...)` fails when a verb you need is not in the set that mode grants,
+which is the difference between "a chromebook can tap" and "a chromebook in a vm can tap".
+
 ## the entries, as a table
 
 | entry | native | virtualised | status |

@@ -25,6 +25,12 @@ DEFAULTS = {
     "exit_geo": {},
     # dedicated-ip provider when the pool is 'dedicated' (kernel|tailscale)
     "dedicated_ip_provider": None,
+    # split tunneling, default-deny. off means the tunnel takes everything (a full
+    # tunnel). on means the listed destinations leave directly and EVERYTHING else is
+    # forced through the tunnel, with the kill switch covering the gap when it drops.
+    # the inverse (only listed traffic through the vpn) is not offered: it leaks by default.
+    "split_tunnel": False,
+    "split_allow": [],
 }
 
 # providers, per the owner's verdicts. all auth goes through vault
@@ -87,6 +93,20 @@ def validate_network(net, order):
                           "(configs live in the vault; the order stores only a reference)")
     if net["kill_switch"] and not (net["vpn"] or net["proxy"]):
         errors.append("kill switch guards the vpn or proxy tunnel; turn one on first")
+    if net.get("split_tunnel"):
+        if not net["vpn"]:
+            errors.append("split tunneling needs the vpn on: there is no tunnel to split")
+        if not net["kill_switch"]:
+            errors.append("split tunneling needs the kill switch: without it the denied path falls "
+                          "back to the clear net the moment the tunnel drops")
+        allow = [str(a).strip() for a in (net.get("split_allow") or [])]
+        if not allow:
+            errors.append("split tunneling with an empty allow list is just a tunnel: name the "
+                          "destinations that bypass it (the control plane, the lan)")
+        for dest in allow:
+            if dest in ("0.0.0.0/0", "::/0", "*"):
+                errors.append(f"{dest} in the allow list is not a split tunnel: it would send "
+                              f"nothing through the exit")
     if net["match_specs_to_vpn"] and not net["vpn"]:
         errors.append("match specs to vpn exit needs the vpn on")
     return errors
@@ -101,6 +121,7 @@ def host_directives(net):
         "dedicated_ip_provider": (net.get("dedicated_ip_provider")
                                   if net.get("proxy_pool") == "dedicated" else None),
         "vpn_exit": net["vpn_provider"] if net["vpn"] else None,
+        "split_allow": list(net.get("split_allow") or []) if net.get("split_tunnel") else None,
         # note: celesto passthrough for custom qemu args is unverified; the
         # runner owns the fabric until that lands.
     }
@@ -120,6 +141,22 @@ def guest_steps(net, os_name, browser):
         steps.append((f"vpn.{net['vpn_provider']}",
                       f"apt install -y wireguard && install -m 600 @@vault:{ref}@@ /etc/wireguard/wg0.conf "
                       f"&& systemctl enable --now wg-quick@wg0"))
+    if net.get("split_tunnel") and net["vpn"]:
+        # default-deny: the allow set carries fwmark 0x1 and leaves on the lan table, everything
+        # else must be on wg0. the last rule is the kill switch's teeth: with the tunnel down,
+        # a non-allowed packet is dropped rather than quietly leaving in the clear.
+        allow = ", ".join(str(a).strip() for a in (net.get("split_allow") or []))
+        steps.append(("split.table",
+                      "ip rule add fwmark 0x1 lookup 100 2>/dev/null; "
+                      "ip route add default via $(ip route show default | awk '{print $3}' | head -1) "
+                      "table 100 2>/dev/null"))
+        steps.append(("split.rules",
+                      "nft add table inet spawnables_split 2>/dev/null; "
+                      "nft add chain inet spawnables_split out \'{ type route hook output priority "
+                      "-150 ; policy accept ; }\' 2>/dev/null; "
+                      f"nft add rule inet spawnables_split out ip daddr {{ {allow} }} meta mark set 0x1; "
+                      "nft add rule inet spawnables_split out meta mark 0x1 accept; "
+                      "nft add rule inet spawnables_split out oifname != \"wg0\" meta mark != 0x1 drop"))
     if net["proxy"] and net.get("proxy_pool") == "dedicated" and \
             net.get("dedicated_ip_provider") == "tailscale":
         # a stable exit of your own on a byo tailnet
@@ -187,3 +224,19 @@ def guest_steps(net, os_name, browser):
                       f"nft add rule inet ks out oif {iface} accept && "
                       f"nft add rule inet ks out ct state established,related accept'"))
     return steps
+
+
+def split_summary(net):
+    """the split policy as one object: what it is, what it refuses to be, and whether it leaks."""
+    enabled = bool(net.get("split_tunnel"))
+    return {
+        "enabled": enabled,
+        "default": "deny" if enabled else "tunnel-all",
+        "allow": [str(a).strip() for a in (net.get("split_allow") or [])] if enabled else [],
+        "kill_switch": bool(net.get("kill_switch")),
+        "leaks_without_tunnel": bool(enabled and not net.get("kill_switch")),
+        "inverse_split": "not offered: only-listed-traffic-through-the-vpn leaks by default",
+        "why_default_deny": ("a split tunnel is a promise that the bypass set is small and named; "
+                            "the inverse is a promise that the tunnel set is complete, which is "
+                            "the one nobody can keep"),
+    }

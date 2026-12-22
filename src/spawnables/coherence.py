@@ -337,6 +337,52 @@ def mobile_coherence(phone, net, desktop=None):
             issues.append(("camera", "guest camera", "host decode", "warn",
                            "the qr was decoded on the host: the phone carried the app session, not the scan"))
 
+    # a phone is not a laptop with a smaller screen: it has two cameras, a keyboard layout that
+    # belongs to a region, and a mac that a vendor either made or did not.
+    facing = phone.get("cameras")
+    if phone.get("scan_surface", "guest") == "guest" and phone.get("camera", True):
+        if not facing:
+            issues.append(("camera_facing", "front and rear cameras", "one surface", "warn",
+                           "a phone tells an app which camera it used; a single webcam cannot "
+                           "answer that question"))
+        elif facing.get("rear", 0) < 1 or facing.get("front", 0) < 1:
+            issues.append(("camera_facing", "at least one front and one rear", str(facing), "fail",
+                           "a phone with only one facing is not a phone an app will believe"))
+
+    keyboard = phone.get("keyboard")
+    if isinstance(keyboard, dict):
+        keyboard = keyboard.get("layout")
+    if keyboard and want_lang:
+        # country_lang holds an accept-language header ("de-DE,de;q=0.9,en;q=0.8"), so the region
+        # comes from its first token, not from the whole string
+        want_first = str(want_lang).split(",")[0].split(";")[0].strip()
+        have_region = str(keyboard).split("-")[-1].lower()
+        want_region = want_first.split("-")[-1].lower()
+        if have_region != want_region:
+            issues.append(("keyboard", f"a {want_first} layout", str(keyboard), "warn",
+                           "an exit in one region with a keyboard from another is the tell that "
+                           "matters most on a laptop-shaped device: an eu-exit machine rarely "
+                           "carries a us layout"))
+
+    mac = phone.get("mac")
+    if mac:
+        try:
+            first = int(str(mac).split(":")[0], 16)
+            locally_administered = bool(first & 0x02)
+        except (ValueError, IndexError):
+            locally_administered = False
+            issues.append(("mac", "a mac address", str(mac), "fail",
+                           "that is not a mac address, so nothing about its vendor can be true"))
+        else:
+            from .machinefp import OUI_POOL
+            oui = ":".join(str(mac).lower().split(":")[:3])
+            if not locally_administered and oui not in {o.lower() for o in OUI_POOL}:
+                issues.append(("mac_vendor",
+                               "a vendor oui from the pool, or the locally-administered bit",
+                               str(mac), "warn",
+                               "a mac that no generator produced is a tell: either spoof one from "
+                               "the pool or set the local bit and say so"))
+
     if phone.get("has_radio") is False and (net.get("exit_kind") == "mobile"):
         issues.append(("network", "wifi (no modem in this guest)", "mobile exit claimed", "fail",
                        "a modem-less guest must not claim a carrier exit"))

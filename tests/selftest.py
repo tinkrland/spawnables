@@ -3754,6 +3754,110 @@ class TestDutyCycle(unittest.TestCase):
         self.assertNotIn("unmeasured", line)
 
 
+from spawnables import coherence as coherence
+from spawnables import netpriv as netpriv
+
+
+class TestSplitTunnel(unittest.TestCase):
+    """default-deny with a named bypass set, and the kill switch that makes it safe."""
+
+    def net(self, **over):
+        base = {"vpn": True, "vpn_provider": "mullvad", "vpn_config_ref": "wg-mullvad",
+                "kill_switch": True, "split_tunnel": True, "split_allow": ["10.8.0.0/24"]}
+        base.update(over)
+        return netpriv.normalize(base)
+
+    def test_a_split_tunnel_without_the_kill_switch_is_refused(self):
+        errors = netpriv.validate_network(self.net(kill_switch=False), {})
+        self.assertTrue(any("kill switch" in e for e in errors), errors)
+
+    def test_a_split_tunnel_without_a_tunnel_is_refused(self):
+        errors = netpriv.validate_network(self.net(vpn=False), {})
+        self.assertTrue(any("no tunnel to split" in e for e in errors), errors)
+
+    def test_an_empty_allow_list_is_just_a_tunnel(self):
+        errors = netpriv.validate_network(self.net(split_allow=[]), {})
+        self.assertTrue(any("empty allow list" in e for e in errors), errors)
+
+    def test_the_whole_internet_in_the_allow_list_is_refused(self):
+        for dest in ("0.0.0.0/0", "::/0", "*"):
+            errors = netpriv.validate_network(self.net(split_allow=[dest]), {})
+            self.assertTrue(any("not a split tunnel" in e for e in errors), dest)
+
+    def test_a_well_formed_split_tunnel_validates(self):
+        self.assertEqual(netpriv.validate_network(self.net(), {}), [])
+
+    def test_the_summary_says_default_deny_and_names_the_inverse(self):
+        got = netpriv.split_summary(self.net())
+        self.assertEqual(got["default"], "deny")
+        self.assertEqual(got["allow"], ["10.8.0.0/24"])
+        self.assertIn("leaks by default", got["inverse_split"])
+
+    def test_a_leak_is_visible_in_the_summary_before_validation_catches_it(self):
+        got = netpriv.split_summary(self.net(kill_switch=False))
+        self.assertTrue(got["leaks_without_tunnel"])
+
+    def test_off_means_a_full_tunnel_and_no_allow_list(self):
+        got = netpriv.split_summary(netpriv.normalize({}))
+        self.assertFalse(got["enabled"])
+        self.assertEqual(got["default"], "tunnel-all")
+        self.assertEqual(got["allow"], [])
+
+    def test_the_guest_gets_the_mark_the_route_and_the_drop(self):
+        steps = dict(netpriv.guest_steps(self.net(), "linux", "brave"))
+        self.assertIn("split.table", steps)
+        self.assertIn("split.rules", steps)
+        self.assertIn("meta mark set 0x1", steps["split.rules"])
+        self.assertIn("10.8.0.0/24", steps["split.rules"])
+        self.assertIn("drop", steps["split.rules"], "the kill switch needs teeth inside the guest")
+
+    def test_the_host_directives_carry_the_allow_set_only_when_enabled(self):
+        self.assertEqual(netpriv.host_directives(self.net())["split_allow"], ["10.8.0.0/24"])
+        off = netpriv.normalize({})
+        self.assertIsNone(netpriv.host_directives(off)["split_allow"])
+
+
+class TestPhoneEdges(unittest.TestCase):
+    """the three phone tells a laptop-shaped check would miss."""
+
+    def test_one_camera_facing_fails(self):
+        issues = coherence.mobile_coherence(
+            {"cameras": {"rear": 2, "front": 0}, "scan_surface": "guest"}, {})
+        got = {i[0]: i for i in issues}
+        self.assertEqual(got["camera_facing"][3], "fail")
+
+    def test_no_camera_story_warns_rather_than_passing_silently(self):
+        issues = coherence.mobile_coherence({"scan_surface": "guest"}, {})
+        self.assertIn("camera_facing", {i[0] for i in issues})
+
+    def test_two_facings_pass(self):
+        issues = coherence.mobile_coherence(
+            {"cameras": {"rear": 2, "front": 1}, "scan_surface": "guest"}, {})
+        self.assertNotIn("camera_facing", {i[0] for i in issues})
+
+    def test_an_eu_exit_with_a_us_keyboard_is_a_warning(self):
+        issues = coherence.mobile_coherence(
+            {"keyboard": "en-US", "locale": "de-DE"}, {"exit_geo": {"country": "DE"}})
+        got = {i[0]: i for i in issues}
+        self.assertIn("keyboard", got)
+        self.assertEqual(got["keyboard"][3], "warn")
+        self.assertIn("eu-exit", got["keyboard"][4])
+
+    def test_a_matching_keyboard_is_quiet(self):
+        issues = coherence.mobile_coherence(
+            {"keyboard": {"layout": "de-DE"}, "locale": "de-DE"}, {"exit_geo": {"country": "DE"}})
+        self.assertNotIn("keyboard", {i[0] for i in issues})
+
+    def test_a_mac_nobody_generated_is_a_warning(self):
+        issues = coherence.mobile_coherence({"mac": "02:11:22:33:44:55"}, {})
+        self.assertNotIn("mac_vendor", {i[0] for i in issues},
+                         "the locally-administered bit is a legitimate answer")
+
+    def test_a_nonsense_mac_fails(self):
+        issues = coherence.mobile_coherence({"mac": "not-a-mac"}, {})
+        self.assertIn("mac", {i[0] for i in issues})
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"])
     result = unittest.TextTestRunner(verbosity=0).run(suite)

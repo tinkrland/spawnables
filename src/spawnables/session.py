@@ -20,14 +20,20 @@ to live on the identity that will use it. a profile stranded on a burned machine
 can reach.
 """
 import json
+import shlex
 
 # where each browser keeps the thing that matters. the profile is the whole session: cookies,
 # localstorage, indexeddb, service workers. a different directory is a different person.
 BROWSERS = {
-    "chromium": {"profile": "~/.config/chromium", "process": "chromium"},
-    "chrome": {"profile": "~/.config/google-chrome", "process": "chrome"},
-    "brave": {"profile": "~/.config/BraveSoftware/Brave-Browser", "process": "brave"},
-    "firefox": {"profile": "~/.mozilla/firefox", "process": "firefox"},
+    "chromium": {"profile": "~/.config/chromium", "process": "chromium",
+                 "binary": "chromium", "dom": True},
+    "chrome": {"profile": "~/.config/google-chrome", "process": "chrome",
+               "binary": "google-chrome", "dom": True},
+    "brave": {"profile": "~/.config/BraveSoftware/Brave-Browser", "process": "brave",
+              "binary": "brave-browser", "dom": True},
+    # firefox has no --dump-dom, so it cannot answer "is this the signed-in page" headless
+    "firefox": {"profile": "~/.mozilla/firefox", "process": "firefox",
+                "binary": "firefox", "dom": False},
 }
 
 SURVIVES = {
@@ -91,24 +97,59 @@ def restore_steps(browser_name, launch=False):
     return steps
 
 
-def check(service, marker_url, expect_status=200):
-    """the only honest test of a session: a page that is visible when signed in.
+def headless_run(browser, marker_url, profile=None):
+    """the command that asks the profile itself. shared by check() and the tests so the shape of
+    the command lives in one place instead of being assembled twice and drifting."""
+    spec = BROWSERS[browser]
+    prof = profile or spec["profile"]
+    return (f"{spec['binary']} --headless=new --disable-gpu --no-first-run "
+            f"--user-data-dir={prof} --dump-dom {marker_url}")
 
-    without a marker this refuses rather than reporting success, because "the profile is on disk"
-    and "we are still logged in" are different sentences and only one of them can be checked.
+
+def check(service, marker_url, marker_text=None, browser="chromium", profile=None):
+    """the only honest test of a session: a page visible when signed in, read by the browser that
+    holds the profile.
+
+    three refusals, each earned by a way of being wrong:
+
+    - no marker url. "the profile is on disk" and "we are still logged in" are different
+      sentences, and only one of them can be checked.
+    - no marker text. a status code cannot tell a session from a login page: plenty of services
+      answer 200 with a sign-in form, so a status alone is the guess this module exists to refuse.
+    - a browser that cannot report page text headless.
+
+    why not curl: chromium keeps cookies in <profile>/Default/Cookies and firefox in
+    cookies.sqlite, both sqlite, while `curl -b` reads a netscape cookie jar. pointing curl at the
+    profile proves nothing about the session, which is the bug this function shipped with. the
+    command now runs the browser against its own profile instead of a fetcher against a file.
     """
     if not marker_url:
         return {"service": service, "checked": False,
                 "why": "no marker url: a profile on disk is not a session, and claiming otherwise "
                        "would be a guess with a directory listing attached",
                 "how_to": "name a page only a signed-in user can see, and the check becomes real"}
-    return {
-        "service": service,
-        "checked": True,
-        "run": f"curl -s -o /dev/null -w '%{{http_code}}' -b {marker_url}",
-        "expect": str(expect_status),
-        "means": "a redirect to a login page or a 401 is a dead session, whatever the cookie jar says",
-    }
+    if browser not in BROWSERS:
+        return {"service": service, "checked": False,
+                "why": f"unknown browser {browser!r}: this cannot say where the profile lives",
+                "known": sorted(BROWSERS)}
+    if not BROWSERS[browser]["dom"]:
+        return {"service": service, "checked": False,
+                "why": f"{browser} has no --dump-dom, so it cannot report page text headless; "
+                       f"the check needs a browser that can, holding that same profile",
+                "alternatives": [b for b in sorted(BROWSERS) if BROWSERS[b]["dom"]]}
+    if not marker_text:
+        return {"service": service, "checked": False,
+                "why": "a status code cannot tell a session from a login page: name the text that "
+                       "only appears when signed in",
+                "command": headless_run(browser, marker_url, profile)}
+    run = (f"{headless_run(browser, marker_url, profile)} "
+           f"| grep -q -F {shlex.quote(marker_text)} && echo signed-in || echo signed-out")
+    return {"service": service, "checked": True,
+            "run": run,
+            "look_for": marker_text,
+            "means": "signed-in means the profile still carries a live session. signed-out is a "
+                     "valid result, not a failure: the profile survived and the service did not",
+            "verified": False}
 
 
 def reauth(service, credential_ref, twofa_ref=None):

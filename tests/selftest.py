@@ -3912,9 +3912,46 @@ class TestSessionContinuity(unittest.TestCase):
         self.assertIn("not a session", got["why"])
 
     def test_a_marker_makes_the_check_real(self):
-        got = session_mod.check("github", "https://github.com/settings/profile")
+        got = session_mod.check("github", "https://github.com/settings/profile",
+                                marker_text="Your profile")
         self.assertTrue(got["checked"])
-        self.assertIn("login page", got["means"])
+        self.assertEqual(got["look_for"], "Your profile")
+        self.assertFalse(got["verified"], "a command is not a result")
+
+    def test_the_check_never_points_a_cookie_flag_at_the_url(self):
+        """the bug this shipped with: curl -b takes a cookie JAR, and the marker url was passed
+        there with no url argument at all, so the printed command could not run."""
+        got = session_mod.check("github", "https://github.com/settings/profile",
+                                marker_text="Your profile")
+        run = got["run"]
+        self.assertNotIn(" -b ", run, "curl -b reads a netscape jar, not the profile's sqlite cookies")
+        self.assertNotIn("curl", run)
+        self.assertIn("--user-data-dir=", run, "the browser that holds the profile is what asks")
+        self.assertIn("https://github.com/settings/profile", run)
+        self.assertIn("--dump-dom", run)
+
+    def test_a_status_code_alone_is_refused(self):
+        got = session_mod.check("github", "https://github.com/settings/profile")
+        self.assertFalse(got["checked"])
+        self.assertIn("login page", got["why"])
+        self.assertIn("--dump-dom", got["command"], "it still says how to make the check real")
+
+    def test_a_browser_that_cannot_dump_the_dom_is_refused(self):
+        got = session_mod.check("github", "https://x/y", marker_text="hi", browser="firefox")
+        self.assertFalse(got["checked"])
+        self.assertIn("--dump-dom", got["why"])
+        self.assertIn("chromium", got["alternatives"])
+
+    def test_an_unknown_browser_is_refused_with_the_known_ones(self):
+        got = session_mod.check("github", "https://x/y", marker_text="hi", browser="netscape")
+        self.assertFalse(got["checked"])
+        self.assertIn("netscape", got["why"])
+        self.assertIn("firefox", got["known"])
+
+    def test_the_profile_override_is_honoured(self):
+        got = session_mod.check("github", "https://x/y", marker_text="hi",
+                                profile="/home/a/.config/chromium-alt")
+        self.assertIn("--user-data-dir=/home/a/.config/chromium-alt", got["run"])
 
     def test_reauth_needs_a_reference_not_a_password(self):
         with self.assertRaises(session_mod.SessionError):

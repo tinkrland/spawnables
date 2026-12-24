@@ -15,11 +15,22 @@ with that directory intact is a machine that can still be signed in.
    continuity story; there is no migration to invent.
 3. **check before claiming.** a cookie on disk is not a session: the service decides. the only
    honest test is a page that is visible when signed in, so `check()` refuses without a marker url
+   **and** without the text that only appears on it: a status code cannot tell a session from a
+   login page, and plenty of services answer 200 with a sign-in form.
    rather than reporting success against a directory listing.
 4. **re-auth from a reference.** a vault supplies a credential; it cannot hold a session. so this
    step is a login, and a login may raise 2fa, a captcha or a "new device" email. where a seed
    exists, the code is computed where the seed lives and typed into the form: a code travels, a
    seed does not.
+
+## the check asks the browser, not a fetcher
+
+`check()` runs the browser that holds the profile headless against the marker url
+(`--user-data-dir=<profile> --dump-dom`) and greps for the marker text. it does not use curl,
+because chromium keeps cookies in `<profile>/Default/Cookies` and firefox in `cookies.sqlite`,
+both sqlite, while `curl -b` reads a netscape cookie jar: a fetcher pointed at the profile proves
+nothing about the session. firefox has no `--dump-dom` at all, so it is refused with the browsers
+that can in its place.
 
 ## what survives which verb
 

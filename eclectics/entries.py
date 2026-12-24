@@ -53,6 +53,15 @@ REFUSED = {
         "this software's behaviour is a function of elapsed time, so a fixture that advances it must "
         "declare its clock story. without one the same seed gives a different number and the entry "
         "is a rumour rather than a fixture",
+    "possession-is-the-factor":
+        "a hardware key is a possession factor: emulating one proves a machine exists, not that a"
+        " person holds anything, which is the entire reason the key exists",
+    "vendor-attestation":
+        "fido2 attestation is signed by the vendor: an emulated authenticator can mint a credential"
+        " but never yubico's signature, so a flow that checks attestation refuses it",
+    "touch-is-a-human-act":
+        "the decisive step is a finger on the key. an agent can request an assertion, it cannot"
+        " press",
     "gpu-context-required":
         "most console emulators initialise a gpu backend whether or not anyone is watching, so the "
         "host must have one. that is a requirement on having a context, not a claim about frames",
@@ -102,6 +111,25 @@ ENTRIES = {
         "virtualised": {"status": "refused",
                         "why": REFUSED["no-legitimate-os"] + " " + REFUSED["no-transport"]},
         "refused": ["reading an export the phone already produces is the only honest lane"],
+    },
+    "hardware-key": {
+        "what": "a yubikey or any fido2/piv security key: the one device whose value is being held",
+        "native": {
+            "status": "limited",
+            "transport": "usb passthrough, one device at a time: hid for ctap2, ccid for piv/openpgp",
+            "verbsets": ["shell"],
+            "verbs": ["ctap_get_info", "read_attestation", "request_assertion"],
+            "needs": ["a key on the shelf", "usb passthrough", "a person for the touch and the pin"],
+            "refused": [REFUSED["touch-is-a-human-act"]],
+        },
+        "virtualised": {
+            "status": "refused",
+            "why": REFUSED["possession-is-the-factor"],
+            "refused": [REFUSED["vendor-attestation"]],
+            "partial": "a software ctap2 authenticator is a real testing tool for your own relying"
+                       " party (register, assert, watch your verifier accept it), and it is still"
+                       " not a yubikey: no vendor attestation, no possession",
+        },
     },
     "chromebook": {
         "what": "a laptop reached the way we reach a phone: a linux container and android over adb",

@@ -173,13 +173,33 @@ def current_app(backend="android-adb"):
 
 
 FOREGROUND = re.compile(r"mResumedActivity: ActivityRecord\{[^}]*?\bu\d+ ([\w.]+)/")
+# split screen resumes TWO activities, so a single "the" foreground app is a lie the screen tells
+RESUMED_ALL = re.compile(r"mResumedActivity: ActivityRecord\{[^}]*?\bu\d+ ([\w.]+)/")
 
 
 def foreground_package(dumpsys_text):
-    match = FOREGROUND.search(dumpsys_text or "")
-    if not match:
+    """the foreground package when there is exactly one.
+
+    in split screen there are two resumed activities, and answering with the first is a coin flip
+    dressed as a fact, so this refuses and points at foreground_packages().
+    """
+    got = foreground_packages(dumpsys_text)
+    if not got:
         raise LookupError("no resumed activity in that dumpsys; the screen may be off or locked")
-    return match.group(1)
+    if len(got) > 1:
+        raise LookupError(f"{len(got)} activities are resumed ({', '.join(got)}): this is a split "
+                          f"screen, so 'the' foreground app does not exist. use foreground_packages()")
+    return got[0]
+
+
+def foreground_packages(dumpsys_text):
+    """every resumed package, in document order, deduped. one in the normal case, two in split."""
+    seen = []
+    for match in RESUMED_ALL.finditer(dumpsys_text or ""):
+        pkg = match.group(1)
+        if pkg not in seen:
+            seen.append(pkg)
+    return seen
 
 
 def dump_tree():
@@ -194,17 +214,26 @@ def read_tree():
 BOUNDS = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
 
 
-def find_node(xml_text, label):
-    """the first node whose text or description is the label, as a centre point.
+def find_node(xml_text, label, within=None):
+    """the node whose text or description is the label, as a centre point.
 
-    pure on purpose: the interesting half of tap_text is parsing, and parsing is testable
-    without a phone anywhere near it.
+    split screen broke the old "first match wins" rule: two windows can both contain the label, and
+    document order then decides which one gets the tap - a coin flip that looks like a success.
+
+    the dump cannot help attribute a node to a package: uiautomator writes `package` on the
+    hierarchy root, not on each node, and in split screen that root describes two windows. so the
+    disambiguator is GEOMETRY, not identity: `within=(x1, y1, x2, y2)` keeps only the matches whose
+    centre falls in that rectangle. two matches and no rectangle is a refusal that names both,
+    because picking one silently is the failure this function exists to prevent.
+
+    pure on purpose: the interesting half of tap_text is parsing, and parsing is testable without a
+    phone anywhere near it.
     """
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError as exc:
         raise ValueError(f"not an accessibility dump: {exc}")
-    seen = []
+    seen, matches = [], []
     for node in root.iter():
         text = node.get("text") or ""
         desc = node.get("content-desc") or ""
@@ -215,9 +244,24 @@ def find_node(xml_text, label):
             if not match:
                 continue
             x1, y1, x2, y2 = (int(g) for g in match.groups())
-            return {"x": (x1 + x2) // 2, "y": (y1 + y2) // 2,
-                    "label": text or desc, "bounds": (x1, y1, x2, y2)}
-    raise LookupError(f"no node says {label!r}; the tree offers {seen[:12]}")
+            matches.append({"x": (x1 + x2) // 2, "y": (y1 + y2) // 2,
+                            "label": text or desc, "bounds": (x1, y1, x2, y2)})
+    if within:
+        wx1, wy1, wx2, wy2 = within
+        inside = [m for m in matches
+                  if wx1 <= m["x"] <= wx2 and wy1 <= m["y"] <= wy2]
+        if not inside:
+            raise LookupError(
+                f"{len(matches)} node(s) say {label!r} but none is inside {tuple(within)}: the "
+                f"rectangle is the wrong one, not the label")
+        matches = inside
+    if not matches:
+        raise LookupError(f"no node says {label!r}; the tree offers {seen[:12]}")
+    if len(matches) > 1:
+        raise LookupError(
+            f"{len(matches)} nodes say {label!r} at {[m['bounds'] for m in matches]}: that is a "
+            f"split screen or a list, so pass within=(x1, y1, x2, y2) for the window you mean")
+    return matches[0]
 
 
 def tap_text(label, backend="android-adb", xml_text=None):

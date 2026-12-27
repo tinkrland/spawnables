@@ -3858,7 +3858,7 @@ class TestPhoneEdges(unittest.TestCase):
         self.assertIn("mac", {i[0] for i in issues})
 
 
-from spawnables import lifecycle
+from spawnables import computer, lifecycle, surface
 from spawnables import session as session_mod
 
 
@@ -4028,6 +4028,105 @@ class TestLifecycleRunsTheFlush(unittest.TestCase):
         m.state = "live"
         m.freeze(snapshot_id="s3")
         self.assertEqual(getattr(m, "session_log", []), [])
+
+
+class TestWindowTargeting(unittest.TestCase):
+    """a desktop with several windows, where the agent can name the one it means."""
+
+    def test_the_listing_parses_ids_titles_and_geometry(self):
+        text = ("1234\tTerminal\tWINDOW=1234 X=0 Y=0 WIDTH=800 HEIGHT=600 SCREEN=0 \n"
+                "99\t\tWINDOW=99 X=800 Y=0 WIDTH=640 HEIGHT=600 SCREEN=0 \n")
+        rows = computer.parse_windows(text)
+        self.assertEqual([r["id"] for r in rows], [1234, 99])
+        self.assertEqual(rows[0]["title"], "Terminal")
+        self.assertEqual(rows[1]["title"], "", "a window with no title is still a window")
+        self.assertEqual(rows[0]["width"], 800)
+
+    def test_a_line_that_is_not_a_window_is_skipped(self):
+        self.assertEqual(computer.parse_windows("xdotool: command not found"), [])
+
+    def test_a_window_capture_names_the_window_and_not_the_root(self):
+        line = computer.capture_window(1234)
+        self.assertIn("-window 1234", line)
+        self.assertNotIn("root", line)
+
+    def test_focus_refuses_without_a_window(self):
+        got = computer.Computer(_NoExec()).focus(None)
+        self.assertFalse(got["ok"])
+        self.assertIn("name the window", got["why"])
+
+    def test_observe_records_which_window_the_frame_belongs_to(self):
+        c = computer.Computer(_Frames())
+        got = c.observe(window=1234)
+        self.assertTrue(got["ok"])
+        self.assertEqual(got["window"], 1234)
+        self.assertIn("-window 1234", " ".join(_Frames.seen),
+                      "the capture asked for that window, not the root")
+        _Frames.seen.clear()
+        plain = c.observe()
+        self.assertIsNone(plain["window"])
+        self.assertIn("-window root", " ".join(_Frames.seen),
+                      "no window named means the whole screen, and the root capture says so")
+
+    def test_ydotool_has_no_window_model_and_says_so(self):
+        got = computer.Computer(_Frames(), tool="ydotool").windows()
+        self.assertFalse(got["ok"])
+        self.assertIn("no window list", got["why"])
+
+
+class TestSplitScreen(unittest.TestCase):
+    """two resumed activities, one dump: the label has to be resolved by geometry, not luck."""
+
+    DUMP = ("<hierarchy package='com.android.systemui'>"
+            "<node text='Send' bounds='[100,100][300,200]'/>"
+            "<node text='Send' bounds='[100,1500][300,1600]'/>"
+            "</hierarchy>")
+
+    def test_two_resumed_activities_are_both_reported(self):
+        text = ("mResumedActivity: ActivityRecord{1 u0 com.a/.Main t1}\n"
+                "mResumedActivity: ActivityRecord{2 u0 com.b/.Main t2}\n")
+        self.assertEqual(surface.foreground_packages(text), ["com.a", "com.b"])
+
+    def test_the_singular_foreground_refuses_a_split_screen(self):
+        text = ("mResumedActivity: ActivityRecord{1 u0 com.a/.Main t1}\n"
+                "mResumedActivity: ActivityRecord{2 u0 com.b/.Main t2}\n")
+        with self.assertRaises(LookupError) as exc:
+            surface.foreground_package(text)
+        self.assertIn("split", str(exc.exception))
+
+    def test_one_resumed_activity_still_answers(self):
+        text = "mResumedActivity: ActivityRecord{1 u0 com.a/.Main t1}"
+        self.assertEqual(surface.foreground_package(text), "com.a")
+
+    def test_a_label_in_two_windows_refuses_instead_of_picking(self):
+        with self.assertRaises(LookupError) as exc:
+            surface.find_node(self.DUMP, "Send")
+        self.assertIn("within=", str(exc.exception))
+
+    def test_a_rectangle_resolves_it(self):
+        got = surface.find_node(self.DUMP, "Send", within=(0, 0, 1080, 1200))
+        self.assertEqual(got["y"], 150, "the top half's Send, not the first in document order")
+
+    def test_a_wrong_rectangle_says_the_rectangle_is_wrong(self):
+        with self.assertRaises(LookupError) as exc:
+            surface.find_node(self.DUMP, "Send", within=(0, 5000, 100, 6000))
+        self.assertIn("wrong one", str(exc.exception))
+
+
+class _NoExec(BaseAdapter):
+    caps = Capabilities(desktop=True)
+
+    def exec(self, cmd, timeout=300):
+        raise AssertionError(f"refused before running {cmd!r}")
+
+
+class _Frames(BaseAdapter):
+    caps = Capabilities(desktop=True)
+    seen = []
+
+    def exec(self, cmd, timeout=300):
+        _Frames.seen.append(cmd)
+        return ExecResult(0, b"aGVsbG8=" if "import" in cmd else b"1920 1080", b"")
 
 
 if __name__ == "__main__":

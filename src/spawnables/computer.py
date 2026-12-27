@@ -34,6 +34,8 @@ REFUSED = {
     "offframe": "the frame is the only map we have; a point past its edge is a guess",
     "model-in-the-driver": "the driver performs what it is told; deciding what to do is the caller's job",
     "stale-sight": "a frame from minutes ago is a memory, not a screen; look again before acting on it",
+    "unnamed-window": "several windows are open and none was named: a click lands on whichever one is on top, so name the window or capture the root and say you meant the whole screen",
+    "no-such-window": "that window id is not on this display: list_windows first, because a stale id is a guess about which window received the input",
 }
 
 SIGHT_SECONDS = 120  # how long a look licenses a hand
@@ -118,6 +120,45 @@ def command(action, tool="xdotool", **kw):
     return TOOLS[tool][action].format(**kw)
 
 
+def list_windows_line():
+    """every visible top-level window with its id, title and geometry. xdotool only: ydotool has no
+    notion of windows at all, which is itself worth knowing before asking it for one."""
+    return ("xdotool search --onlyvisible --name '' 2>/dev/null | while read -r id; do "
+            "printf '%s\t%s\t%s\n' \"$id\" \"$(xdotool getwindowname \"$id\" 2>/dev/null)\" "
+            "\"$(xdotool getwindowgeometry --shell \"$id\" 2>/dev/null | tr '\n' ' ')\"; done")
+
+
+def parse_windows(text):
+    """pure: the listing above, as rows. a window with no title is still a window, so it keeps its
+    id and an empty title rather than being dropped."""
+    rows = []
+    for line in (text or "").splitlines():
+        parts = line.split("\t")
+        if not parts or not parts[0].strip().isdigit():
+            continue
+        row = {"id": int(parts[0].strip()), "title": parts[1].strip() if len(parts) > 1 else ""}
+        if len(parts) > 2:
+            for token in parts[2].split():
+                if "=" in token:
+                    key, _, value = token.partition("=")
+                    if key in ("WIDTH", "HEIGHT", "X", "Y"):
+                        try:
+                            row[key.lower()] = int(value)
+                        except ValueError:
+                            pass
+        rows.append(row)
+    return rows
+
+
+def capture_window(window_id):
+    """one window instead of the root: the same capture tool, a narrower subject."""
+    return f"import -window {int(window_id)} png:- | base64 -w0"
+
+
+def focus_window(window_id):
+    return f"xdotool windowactivate --sync {int(window_id)}"
+
+
 class Computer:
     """one desktop, driven through its adapter's exec seam, with sight enforced."""
 
@@ -142,10 +183,33 @@ class Computer:
 
     # -- eyes --------------------------------------------------------------------------------------
 
-    def observe(self):
-        """one frame, base64, with its digest and size. this is what licenses every coordinate after."""
-        r = self.adapter.exec(CAPTURES[self.capture], timeout=self.timeout)
-        b64 = (r.stdout or "").strip() if r.exit_code == 0 else ""
+    def windows(self):
+        """the windows an agent may choose between. absent on ydotool, which has no window model."""
+        if self.tool != "xdotool":
+            return {"ok": False, "why": "ydotool has no window list: it types into whatever is focused",
+                    "needs": ["an X11 session and xdotool"]}
+        r = self.adapter.exec(list_windows_line(), timeout=self.timeout)
+        if r.exit_code != 0:
+            return {"ok": False, "why": f"the window list failed: exit {r.exit_code}",
+                    "err": (r.stderr or "").strip()[:200]}
+        rows = parse_windows((r.stdout or "").decode() if isinstance(r.stdout, bytes) else r.stdout)
+        return {"ok": True, "windows": rows, "count": len(rows)}
+
+    def observe(self, window=None):
+        """one frame, base64, with its digest and size. this is what licenses every coordinate after.
+
+        with a window id the frame is that window, so a coordinate means the same thing twice. the
+        subject is recorded on the frame, because a click licensed by a root capture is a click on
+        whatever happened to be on top.
+        """
+        if window is not None:
+            r = self.adapter.exec(capture_window(window), timeout=self.timeout)
+        else:
+            r = self.adapter.exec(CAPTURES[self.capture], timeout=self.timeout)
+        raw = r.stdout or ""
+        # an adapter may hand back bytes or str; a frame is base64 either way, so normalise here
+        # rather than making every caller remember which adapter it is holding
+        b64 = (raw.decode() if isinstance(raw, bytes) else raw).strip() if r.exit_code == 0 else ""
         if not b64:
             return {"ok": False, "why": f"no frame: {self.capture} said {r.exit_code}",
                     "err": (r.stderr or "").strip()[:200],
@@ -154,7 +218,7 @@ class Computer:
         self.frame = _digest(b64)
         self.seen_at = self.clock()   # the look is dated, so a hand can be refused for leaning on it later
         return {"ok": True, "png_b64": b64, "frame": self.frame, "size": self.size,
-                "capture": self.capture, "bytes_b64": len(b64)}
+                "capture": self.capture, "window": window, "bytes_b64": len(b64)}
 
     def _size(self):
         """the display size, when xdotool can say. absent is not an error: size stays unknown."""
@@ -168,6 +232,13 @@ class Computer:
             return None
 
     # -- hands -------------------------------------------------------------------------------------
+
+    def focus(self, window):
+        """bring a window to the front, so the next keystroke goes to the one that was named."""
+        if window is None:
+            return {"ok": False, "why": REFUSED["unnamed-window"], "needs": ["window=<id>"]}
+        r = self._exec(focus_window(window))
+        return {**r, "window": int(window), "action": "focus"}
 
     def act(self, action, **kw):
         """perform one action, but only one the frame behind it can license."""

@@ -35,6 +35,8 @@ REFUSED = {
     "model-in-the-driver": "the driver performs what it is told; deciding what to do is the caller's job",
     "stale-sight": "a frame from minutes ago is a memory, not a screen; look again before acting on it",
     "unnamed-window": "several windows are open and none was named: a click lands on whichever one is on top, so name the window or capture the root and say you meant the whole screen",
+    "cdp-on-a-stealth-lane": "a debugger channel is the artifact anti-bot stacks read: runtime.enable stack frames, console overrides, debugger timing. on a fingerprinted browser the tab list is bought with the thing the lane exists to protect, so press the tab keys and compare the frame, or say plainly that this browser is one where looking driven does not matter",
+    "tab-change-unproven": "pressing ctrl+tab is a keystroke, not a switch. the evidence is the frame before against the frame after, and two identical frames mean the key did not land",
     "no-such-window": "that window id is not on this display: list_windows first, because a stale id is a guess about which window received the input",
 }
 
@@ -118,6 +120,59 @@ def command(action, tool="xdotool", **kw):
             raise ValueError("a key action needs a combo, e.g. ctrl+l")
         kw["combo"] = shlex.quote(combo)
     return TOOLS[tool][action].format(**kw)
+
+
+# a tab is a browser fact, not a desktop fact. the desktop can PRESS the keys that change tabs and
+# prove the screen moved; it cannot read a tab title without either a debugger channel (cdp, the
+# tell this lane exists to avoid) or the accessibility tree, which is why the two halves differ.
+TAB_KEYS = {
+    "next": "ctrl+Tab",
+    "prev": "ctrl+shift+Tab",
+    "new": "ctrl+t",
+    "close": "ctrl+w",
+    "reopen": "ctrl+shift+t",
+    "address": "ctrl+l",
+}
+
+TAB_OPS = ("list", "next", "prev", "new", "close", "reopen", "address", "switch", "cdp")
+
+
+def tab_key(index):
+    """ctrl+1..8 picks a tab by position; ctrl+9 means the last one, in chromium and firefox both.
+    zero, negatives and anything past nine are refused rather than clamped, because ctrl+0 resets
+    the zoom and a silent clamp would do something the caller never asked for."""
+    try:
+        n = int(index)
+    except (TypeError, ValueError):
+        raise ValueError(f"a tab index is a number, got {index!r}")
+    if not 1 <= n <= 9:
+        raise ValueError(f"a tab index runs 1..9 (9 is the last tab), got {n}")
+    return f"ctrl+{n}"
+
+
+def atspi_tabs_plan():
+    """how to enumerate tabs WITHOUT a debugger channel, stated as a plan rather than a command.
+
+    the repo's own rule: a plan for a tool this module has not run carries no argv, because a
+    command line composed from memory is the guessing every other refusal here rejects. what is
+    certain is the shape: the browser exposes its tabs as accessible objects, so a guest with an
+    accessibility bus can read titles and positions through pyatspi and leave no cdp artifact.
+    """
+    return {
+        "ok": False,
+        "planned": True,
+        "verified": False,
+        "how": "read the browser's accessible tree: tabs are children of the tab strip, each with a "
+               "name and a selected state",
+        "needs": ["pyatspi (or the at-spi2 gir bindings) in the guest",
+                  "an accessibility bus: AT_SPI_BUS_ADDRESS, or a desktop session with a11y on",
+                  "the browser exposing a11y: chromium needs --force-renderer-accessibility or "
+                  "a11y enabled, otherwise the tree is empty"],
+        "why_not_cdp": REFUSED["cdp-on-a-stealth-lane"],
+        "what_it_would_answer": ["tab count", "each tab's title", "which tab is selected"],
+        "no_argv": "deliberately: composing a pyatspi one-liner nobody has run is the guessing this "
+                   "module refuses elsewhere",
+    }
 
 
 def list_windows_line():
@@ -232,6 +287,41 @@ class Computer:
             return None
 
     # -- hands -------------------------------------------------------------------------------------
+
+    def tabs(self, op="list", index=None):
+        """the tab verbs a desktop driver can honestly offer.
+
+        switch/new/close/reopen/address are keystrokes, and each one returns the frame before and
+        the frame after so a caller can see whether the screen actually moved. listing is the one
+        that needs a channel, and this refuses the easy channel by name.
+        """
+        if op not in TAB_OPS:
+            return {"ok": False, "why": f"no tab op {op!r}; the ops are {', '.join(TAB_OPS)}"}
+        if op == "list":
+            return atspi_tabs_plan()
+        if op == "cdp":
+            return {"ok": False, "why": REFUSED["cdp-on-a-stealth-lane"],
+                    "trade": "a tab list and a url per tab, in exchange for the artifacts that get "
+                             "a fingerprinted browser flagged",
+                    "when_it_is_fine": "driving our own sites, or a fixture where looking driven "
+                                       "does not matter"}
+        if op == "switch":
+            combo = tab_key(index)
+        else:
+            combo = TAB_KEYS[op]
+        before = self.frame
+        pressed = self.act("key", combo=combo)
+        after = self.observe()
+        changed = bool(before and after.get("frame") and before != after["frame"])
+        got = {"ok": bool(pressed.get("ok")) and changed,
+               "op": op, "key": combo,
+               "frame_before": before, "frame_after": after.get("frame"),
+               "changed": changed, "action": "tabs"}
+        if pressed.get("ok") and not changed:
+            got["why"] = REFUSED["tab-change-unproven"]
+        elif not pressed.get("ok"):
+            got["why"] = pressed.get("why") or pressed.get("err") or "the key did not run"
+        return got
 
     def focus(self, window):
         """bring a window to the front, so the next keystroke goes to the one that was named."""

@@ -4129,6 +4129,82 @@ class _Frames(BaseAdapter):
         return ExecResult(0, b"aGVsbG8=" if "import" in cmd else b"1920 1080", b"")
 
 
+class TestTabs(unittest.TestCase):
+    """tabs are a browser fact: the keys are real, the enumeration is planned, cdp is refused."""
+
+    def test_the_six_keys_exist_and_the_index_rule_is_the_browsers_own(self):
+        for op in ("next", "prev", "new", "close", "reopen", "address"):
+            self.assertIn(op, computer.TAB_KEYS)
+        self.assertEqual(computer.tab_key(3), "ctrl+3")
+        self.assertEqual(computer.tab_key("9"), "ctrl+9", "nine is the last tab, not the ninth")
+
+    def test_an_impossible_index_is_refused_rather_than_clamped(self):
+        for bad in (0, 10, -1):
+            with self.assertRaises(ValueError):
+                computer.tab_key(bad)
+        with self.assertRaises(ValueError):
+            computer.tab_key("first")
+
+    def test_a_tab_key_reports_the_frame_before_and_after(self):
+        c = computer.Computer(_Changing())
+        c.observe()
+        got = c.tabs("next")
+        self.assertTrue(got["changed"])
+        self.assertTrue(got["ok"])
+        self.assertEqual(got["key"], "ctrl+Tab")
+        self.assertNotEqual(got["frame_before"], got["frame_after"])
+
+    def test_an_unchanged_frame_is_not_a_switch(self):
+        c = computer.Computer(_Frames())
+        c.observe()
+        got = c.tabs("next")
+        self.assertFalse(got["ok"])
+        self.assertFalse(got["changed"])
+        self.assertIn("not a switch", got["why"])
+
+    def test_switch_by_index_uses_the_position_key(self):
+        c = computer.Computer(_Changing())
+        c.observe()
+        got = c.tabs("switch", index=4)
+        self.assertEqual(got["key"], "ctrl+4")
+
+    def test_listing_is_a_plan_with_no_argv_and_no_claim(self):
+        got = computer.Computer(_Frames()).tabs("list")
+        self.assertFalse(got["ok"])
+        self.assertTrue(got["planned"])
+        self.assertFalse(got["verified"])
+        self.assertTrue(any("pyatspi" in n for n in got["needs"]))
+        self.assertNotIn("run", got, "a plan for an unrun tool carries no command line")
+        self.assertIn("debugger channel", got["why_not_cdp"])
+
+    def test_cdp_is_refused_with_the_trade_named(self):
+        got = computer.Computer(_Frames()).tabs("cdp")
+        self.assertFalse(got["ok"])
+        self.assertIn("stack frames", got["why"])
+        self.assertIn("trade", got)
+        self.assertIn("does not matter", got["when_it_is_fine"])
+
+    def test_an_unknown_tab_op_lists_the_ops(self):
+        got = computer.Computer(_Frames()).tabs("duplicate")
+        self.assertFalse(got["ok"])
+        self.assertIn("switch", got["why"])
+
+
+class _Changing(BaseAdapter):
+    """a screen that changes every look, so a keystroke can be shown to have landed."""
+
+    caps = Capabilities(desktop=True)
+
+    def __init__(self):
+        self.n = 0
+
+    def exec(self, cmd, timeout=300):
+        if "import" in cmd or "scrot" in cmd:
+            self.n += 1
+            return ExecResult(0, f"ZnJhbWU{self.n}".encode(), b"")
+        return ExecResult(0, b"1920 1080", b"")
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"])
     result = unittest.TextTestRunner(verbosity=0).run(suite)

@@ -4525,6 +4525,78 @@ class TestAtspiTabs(unittest.TestCase):
         self.assertIn("javascript", got["caveat"])
 
 
+import re
+
+from spawnables import composition as comp_mod
+
+
+class TestGuestComposition(unittest.TestCase):
+    """what runs inside a guest: the kernel decides, not the os's name."""
+
+    def test_every_case_carries_a_status_from_the_vocabulary(self):
+        for name, got in comp_mod.CASES.items():
+            self.assertIn(got["status"], comp_mod.STATUSES, name)
+            self.assertTrue(got["why"].strip(), name)
+
+    def test_android_on_x86_is_the_direction_that_works(self):
+        got = comp_mod.case("android-on-x86")
+        self.assertTrue(got["ok"])
+        self.assertTrue(got["verified"])
+
+    def test_a_linux_userland_is_yes_but_not_a_machine(self):
+        got = comp_mod.plan("linux-userland")
+        self.assertTrue(got["ok"])
+        self.assertIn("no second kernel", " ".join(got["limits"]))
+        self.assertIn(comp_mod.REFUSED["userland-is-not-a-machine"], got["warnings"],
+                      "the userland warning must be the one about lifecycle, not something else")
+        self.assertFalse(got["verified"])
+
+    def test_a_desktop_os_is_refused_for_want_of_kvm(self):
+        got = comp_mod.plan("desktop-os")
+        self.assertFalse(got["ok"])
+        self.assertIn("kvm", got["refusals"][0])
+
+    def test_a_described_kvm_host_downgrades_to_a_warning_never_a_promise(self):
+        got = comp_mod.plan("desktop-os", host_kvm=True, host_described=True)
+        self.assertFalse(got["ok"], "still not ok: nobody measured nested virt")
+        self.assertTrue(any("nested virt" in w for w in got["warnings"]))
+
+    def test_an_undescribed_host_states_the_requirement_instead_of_checking_it(self):
+        got = comp_mod.plan("desktop-os", host_described=False)
+        self.assertIn("not checked", got["refusals"][-1])
+
+    def test_a_mobile_os_is_a_flash_not_a_guest(self):
+        got = comp_mod.plan("mobile-os")
+        self.assertFalse(got["ok"])
+        self.assertIn("owns its hardware", got["refusals"][0])
+
+    def test_grapheneos_is_yes_not_a_guest_and_the_emulator_warning_rides_along(self):
+        got = comp_mod.plan("graphene-native")
+        self.assertTrue(got["ok"])
+        self.assertEqual(got["status"], "yes-not-a-guest")
+        self.assertIn("hardening", " ".join(got["warnings"]))
+
+    def test_an_unknown_case_refuses_and_lists_the_ones_we_hold(self):
+        got = comp_mod.plan("haiku-in-a-toaster")
+        self.assertFalse(got["ok"])
+        self.assertIn("android-on-x86", got["why"])
+
+    def test_the_table_names_the_five_rows_in_a_sensible_order(self):
+        rows = comp_mod.table()
+        self.assertEqual([r[0] for r in rows],
+                         ["android-on-x86", "linux-userland", "desktop-os", "mobile-os",
+                          "graphene-native"])
+
+    def test_wine_is_named_as_an_app_layer_not_an_os(self):
+        self.assertIn("app-compat", comp_mod.CASES["desktop-os"]["not_the_same_thing"])
+
+    def test_the_spec_and_the_cases_agree_on_the_refusals(self):
+        text = (pathlib.Path(__file__).resolve().parents[1] / "spec/guest-composition.md").read_text()
+        text = re.sub(r"\s+", " ", text.lower())
+        for needle in ("userland is not a machine", "app-compat", "titan m2", "nested virt"):
+            self.assertIn(needle, text)
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"])
     result = unittest.TextTestRunner(verbosity=0).run(suite)

@@ -4205,6 +4205,108 @@ class _Changing(BaseAdapter):
         return ExecResult(0, b"1920 1080", b"")
 
 
+from spawnables import passkey as passkey_mod
+
+
+class TestPasskeys(unittest.TestCase):
+    """one word, three things, and a recovery path that exists before the burn or not at all."""
+
+    def test_windows_can_hold_a_platform_passkey_with_a_pin(self):
+        got = passkey_mod.platform_authenticator("windows")
+        self.assertTrue(got["ok"])
+        self.assertEqual(got["status"], "buildable")
+        self.assertEqual(got["ceremony"]["user_verification"], "pin")
+        self.assertFalse(got["ceremony"]["biometric"], "a vm has no sensor to bind a finger to")
+        self.assertIn("swtpm", got["mechanism"])
+
+    def test_macos_is_refused_for_want_of_a_secure_enclave(self):
+        got = passkey_mod.platform_authenticator("macos")
+        self.assertFalse(got["ok"])
+        self.assertIn("secure enclave", got["why"])
+
+    def test_linux_is_refused_and_points_at_the_portable_lane(self):
+        got = passkey_mod.platform_authenticator("linux")
+        self.assertFalse(got["ok"])
+        self.assertIn("no os-level webauthn backend", got["why"])
+        self.assertIn("eclectics:hardware-key", got["instead"])
+
+    def test_an_unknown_os_is_refused_with_the_known_ones(self):
+        with self.assertRaises(passkey_mod.PasskeyError) as exc:
+            passkey_mod.platform_authenticator("plan9")
+        self.assertIn("windows", str(exc.exception))
+
+    def test_every_platform_entry_has_a_status_from_the_vocabulary(self):
+        for os_name, spec in passkey_mod.PLATFORM.items():
+            self.assertIn(spec["status"], passkey_mod.STATUSES, os_name)
+            if spec["status"] != "buildable":
+                self.assertTrue(spec.get("why"), os_name)
+
+    def test_every_synced_store_is_refused_for_an_identity_reason(self):
+        for provider in passkey_mod.SYNCED:
+            got = passkey_mod.synced(provider)
+            self.assertFalse(got["ok"])
+            self.assertIn("borrowed-identity", got["why"])
+            self.assertIn("one identity, one holder", got["why"])
+
+    def test_an_unknown_synced_store_is_refused_by_name(self):
+        with self.assertRaises(passkey_mod.PasskeyError):
+            passkey_mod.synced("dropbox-passwords")
+
+    def test_the_portable_lane_is_the_device_lane_and_says_where(self):
+        got = passkey_mod.portable()
+        self.assertEqual(got["where"], "eclectics:hardware-key")
+        self.assertEqual(got["factor"], "possession")
+
+    def test_the_snapshot_rule_names_all_three_things(self):
+        got = passkey_mod.snapshot_rule()
+        needs = " ".join(got["needs"])
+        self.assertIn("tpm state", needs)
+        self.assertIn("same network address", needs)
+        self.assertIn("machine-id", needs)
+        self.assertIn("cannot be typed back in", got["if_absent"])
+
+    def test_a_passkey_plan_without_recovery_is_refused(self):
+        got = passkey_mod.recovery("github")
+        self.assertFalse(got["ok"])
+        self.assertIn("BEFORE the machine stops", got["refused"])
+
+    def test_either_a_second_credential_or_a_recovery_code_satisfies_it(self):
+        self.assertTrue(passkey_mod.recovery("github", second_credential=True)["ok"])
+        self.assertTrue(passkey_mod.recovery("github", recovery_code=True)["ok"])
+
+    def test_check_is_sessions_check_with_the_no_reauth_sentence(self):
+        got = passkey_mod.check("github", "https://github.com/settings/keys",
+                                marker_text="Security keys")
+        self.assertTrue(got["checked"])
+        self.assertEqual(got["mode"], "platform")
+        self.assertIn("no second attempt", got["no_reauth"])
+        self.assertFalse(got["verified"])
+
+    def test_check_still_refuses_without_a_marker(self):
+        got = passkey_mod.check("github", None)
+        self.assertFalse(got["checked"])
+        self.assertIn("no marker url", got["why"])
+
+    def test_a_full_plan_on_a_refused_os_is_not_ok(self):
+        got = passkey_mod.plan("linux", service="github")
+        self.assertFalse(got["ok"])
+
+    def test_a_full_plan_needs_recovery_before_it_is_ok(self):
+        refused = passkey_mod.plan("windows", service="github")
+        self.assertFalse(refused["ok"])
+        self.assertIn("recovery path", refused["refused"])
+        ok = passkey_mod.plan("windows", service="github", recovery_code=True,
+                              marker_url="https://x/y", marker_text="hi")
+        self.assertTrue(ok["ok"])
+        self.assertFalse(ok["verified"], "a plan is not a result")
+
+    def test_the_card_states_the_rule_and_the_three_modes(self):
+        got = json.loads(json.dumps(passkey_mod.card()))
+        self.assertIn("cannot re-enter", got["rule"])
+        self.assertEqual(sorted(got["modes"]), ["platform", "portable", "synced"])
+        self.assertEqual(got["platform"]["windows"], "buildable")
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"])
     result = unittest.TextTestRunner(verbosity=0).run(suite)

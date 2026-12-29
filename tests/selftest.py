@@ -4410,7 +4410,47 @@ class TestAppSources(unittest.TestCase):
 
 from spawnables import atspi as atspi_mod
 from spawnables import computer as computer_mod
+import atspi_tree as T
 from atspi_tree import Node, browser, desktop, strip, tab
+
+
+class TestAtspiBudget(unittest.TestCase):
+    """a live tree can be enormous: the walk must stop and refuse, not hang the caller."""
+
+    def test_a_pathological_tree_refuses_instead_of_walking_forever(self):
+        # breadth, not depth: a chain stops at MAX_DEPTH, and a wide tree is the case that
+        # actually blocks a caller walking a live browser
+        wide = T.Node(name="page", role="page")
+        for i in range(2000):
+            wide.children.append(T.Node(name=f"cell{i}", role="section",
+                                        children=[T.Node(name="x", role="label"),
+                                                  T.Node(name="y", role="label")]))
+        app = T.Node(name="Chromium", role="frame", children=[wide])
+        got = atspi_mod.atspi_tabs(desktop=T.desktop(app))
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "tree-too-large")
+        self.assertEqual(got["budget"], atspi_mod.MAX_NODES)
+
+    def test_a_normal_tree_still_answers_under_the_budget(self):
+        got = atspi_mod.atspi_tabs(desktop=T.desktop(T.browser(T.tab("a"), T.tab("b", selected=True))))
+        self.assertTrue(got["ok"])
+        self.assertEqual(got["count"], 2)
+
+
+class TestAtspiInterpreter(unittest.TestCase):
+    """the common cause of atspi-unavailable is not a missing library, it is the wrong python."""
+
+    def test_the_refusal_names_the_interpreter_that_failed(self):
+        import sys as _sys
+        d, ref = atspi_mod.load_desktop()
+        if d is not None:
+            self.skipTest("this box has a working a11y stack; nothing to refuse")
+        self.assertEqual(ref["reason"], "atspi-unavailable")
+        self.assertEqual(ref["interpreter"], _sys.executable,
+                         "an operator cannot fix a prefix mismatch they cannot see")
+        self.assertIn("python3-pyatspi", ref["check"],
+                      "the check has to name the package that lands in the distro python")
+        self.assertIn("distro python", ref["why"])
 
 
 class TestAtspiTabs(unittest.TestCase):

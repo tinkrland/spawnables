@@ -18,6 +18,7 @@ two honest limits, both stated rather than hidden:
 the walk is written against a small duck-typed node (name, role, states, children) so the parser
 is testable with a fake tree and no guest libraries anywhere near it.
 """
+import sys
 
 ATSPI_GUEST_VERIFIED = False   # flipped only by a commit that cites a real guest run
 
@@ -32,12 +33,22 @@ BROWSER_NAMES = ("chromium", "chromium-browser", "google-chrome", "chrome", "bra
                  "brave", "firefox")
 
 MAX_DEPTH = 12      # bounded: a page's own tree can be arbitrarily deep, the tab strip is not
+MAX_NODES = 4000    # and a real a11y tree can be enormous, so the walk carries a node budget too
 TAB_KEY_CEILING = 9  # ctrl+1..8 select, ctrl+9 is the last tab; there is no ctrl+10
+
+class TreeTooLarge(Exception):
+    """the walk spent its node budget before it found what it was looking for."""
+
 
 REFUSED = {
     "atspi-unavailable":
         "the guest has no accessibility bindings: pyatspi and the at-spi2 gir typelib both failed "
-        "to import, so there is no tree to read",
+        "to import, so there is no tree to read. check the interpreter before installing "
+        "anything: python3-pyatspi installs into the distro python, so a venv, a pyenv build or a "
+        "toolchain on a different prefix will not see it even though the package is present",
+    "tree-too-large":
+        "the accessibility tree is bigger than the walk's node budget, so the tab strip was not "
+        "reached: an unbounded walk over a live browser blocks the caller instead of answering",
     "a11y-bus-missing":
         "no accessibility bus: the registry returned nothing, which is a session without a11y, "
         "not a browser without tabs",
@@ -71,7 +82,11 @@ def load_desktop():
     except ImportError:
         return None, {"ok": False, "reason": "atspi-unavailable",
                       "why": REFUSED["atspi-unavailable"],
-                      "detail": f"imported {first} -> ImportError; then gi Atspi -> ImportError"}
+                      "detail": f"imported {first} -> ImportError; then gi Atspi -> ImportError",
+                      "interpreter": sys.executable,
+                      "check": "run `<the interpreter above> -c 'import pyatspi'`; if that fails "
+                               "while python3-pyatspi is installed, the package is in the distro "
+                               "python and this is not it"}
     except Exception as exc:
         return None, {"ok": False, "reason": "a11y-bus-missing", "why": REFUSED["a11y-bus-missing"],
                       "detail": f"{type(exc).__name__}: {exc}"}
@@ -103,14 +118,24 @@ def _role(node):
     return str(getattr(node, "role", "") or "").lower()
 
 
-def find_role(node, role, depth=0):
-    """depth-first, bounded. the first accessible with that role, or None."""
+def find_role(node, role, depth=0, budget=None):
+    """depth-first, bounded twice: by depth and by a node budget.
+
+    the budget exists because this walk touches a live process. a browser with a huge page open
+    publishes thousands of nodes, and an unbounded walk over them blocks the caller for as long as
+    the tree takes. running out is a REFUSAL (tree-too-large), never a slow success.
+    """
+    if budget is None:
+        budget = [MAX_NODES]
     if _role(node) == role:
         return node
     if depth >= MAX_DEPTH:
         return None
     for child in _children(node):
-        hit = find_role(child, role, depth + 1)
+        budget[0] -= 1
+        if budget[0] <= 0:
+            raise TreeTooLarge(f"walked {MAX_NODES} accessible nodes without finding {role!r}")
+        hit = find_role(child, role, depth + 1, budget)
         if hit is not None:
             return hit
     return None
@@ -151,7 +176,11 @@ def atspi_tabs(desktop=None, browser_names=BROWSER_NAMES):
                 "windows": [_name(a) for a in apps]}
 
     app = apps[0]
-    strip = find_role(app, ROLE_TAB_LIST)
+    try:
+        strip = find_role(app, ROLE_TAB_LIST)
+    except TreeTooLarge as exc:
+        return {"ok": False, "reason": "tree-too-large", "why": REFUSED["tree-too-large"],
+                "detail": str(exc), "budget": MAX_NODES}
     if strip is None:
         return {"ok": False, "reason": "atspi-tree-empty", "why": REFUSED["atspi-tree-empty"],
                 "browser": _name(app)}

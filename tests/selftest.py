@@ -4307,6 +4307,107 @@ class TestPasskeys(unittest.TestCase):
         self.assertEqual(got["platform"]["windows"], "buildable")
 
 
+from spawnables import apps as apps_mod
+
+
+class TestAppSources(unittest.TestCase):
+    """where an android app comes from, and what keeps it current."""
+
+    def test_every_source_declares_what_it_is_and_how_it_updates(self):
+        for name, card in apps_mod.SOURCES.items():
+            self.assertTrue(card["what"], name)
+            self.assertTrue(card["mechanism"], name)
+            self.assertTrue(card["updates"], name)
+            for mode in card["updates"]:
+                self.assertIn(mode, apps_mod.UPDATES, name)
+
+    def test_an_apk_never_updates_itself(self):
+        card = apps_mod.SOURCES["apk"]
+        self.assertEqual(card["updates"], ["none", "pinned"])
+        got = apps_mod.plan("apk", updates="auto")
+        self.assertFalse(got["ok"])
+        self.assertIn(apps_mod.REFUSED["apk-never-updates"], got["refusals"])
+
+    def test_fdroid_is_held_and_needs_no_identity(self):
+        card = apps_mod.SOURCES["fdroid"]
+        self.assertIsNone(card["identity"])
+        self.assertTrue(card["verified"])
+        self.assertTrue(apps_mod.plan("fdroid", updates="prompt")["ok"])
+
+    def test_silent_updates_are_refused_without_the_privileged_installer(self):
+        got = apps_mod.plan("fdroid", updates="auto")
+        self.assertFalse(got["ok"])
+        self.assertIn(apps_mod.REFUSED["unattended-needs-root"], got["refusals"])
+        self.assertTrue(apps_mod.plan("fdroid", updates="auto", privileged=True)["ok"])
+
+    def test_play_needs_the_owners_account_and_a_gapps_image(self):
+        self.assertFalse(apps_mod.plan("play", account=None, gapps=True)["ok"])
+        self.assertFalse(apps_mod.plan("play", account="owner", gapps=False)["ok"])
+        got = apps_mod.plan("play", account="owner", gapps=True)
+        self.assertTrue(got["ok"])
+        self.assertFalse(got["verified"], "a card with no run behind it is not verified")
+
+    def test_play_refuses_an_account_we_would_hold(self):
+        got = apps_mod.plan("play", account=None, gapps=True)
+        self.assertIn(apps_mod.REFUSED["account-is-the-identity"], got["refusals"])
+
+    def test_aurora_is_refused_for_shared_sessions(self):
+        got = apps_mod.plan("aurora", updates="prompt")
+        self.assertFalse(got["ok"])
+        self.assertIn(apps_mod.REFUSED["shared-anonymous-sessions"], got["refusals"])
+
+    def test_obtainium_needs_a_feed_somebody_named(self):
+        self.assertFalse(apps_mod.plan("obtainium")["ok"])
+        got = apps_mod.plan("obtainium", release_urls=["https://example.test/releases"])
+        self.assertTrue(got["ok"])
+        self.assertIn(apps_mod.REFUSED["guessed-release-url"],
+                      apps_mod.plan("obtainium")["refusals"])
+
+    def test_pinning_is_a_fixture_and_says_so(self):
+        got = apps_mod.plan("fdroid", updates="pinned", pinned_version="1.4.2")
+        self.assertTrue(got["ok"])
+        self.assertIn(apps_mod.REFUSED["pinned-is-a-fixture"], got["warnings"])
+        self.assertFalse(apps_mod.plan("fdroid", updates="pinned")["ok"],
+                         "pinned with no version is a promise with nothing behind it")
+
+    def test_a_bad_version_is_not_a_pin(self):
+        self.assertFalse(apps_mod.plan("fdroid", updates="pinned",
+                                       pinned_version="latest")["ok"])
+
+    def test_the_signature_rule_is_the_same_everywhere(self):
+        rule = apps_mod.signature_rule()
+        self.assertIn("same signing certificate", rule["rule"])
+        for name in apps_mod.SOURCES:
+            got = apps_mod.plan(name, updates="prompt", privileged=True, gapps=True,
+                                account="owner", release_urls=["u"])
+            self.assertEqual(got["signature"], rule["rule"], name)
+
+    def test_an_unknown_source_lists_the_ones_we_hold(self):
+        got = apps_mod.source("apkpure")
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["known"], sorted(apps_mod.SOURCES))
+
+    def test_an_unknown_update_mode_is_refused_by_name(self):
+        got = apps_mod.update_policy("sometimes")
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["known"], sorted(apps_mod.UPDATES))
+
+    def test_a_source_cannot_promise_an_update_mode_it_lacks(self):
+        got = apps_mod.update_policy("auto", source_name="apk")
+        self.assertFalse(got["ok"])
+        self.assertIn("cannot do", got["why"])
+
+    def test_a_prompt_warns_that_a_scheduled_run_can_find_it_stale(self):
+        got = apps_mod.plan("fdroid", updates="prompt")
+        self.assertTrue(any("person in the loop" in w for w in got["warnings"]))
+
+    def test_the_card_keeps_the_rule_it_is_built_on(self):
+        card = apps_mod.card()
+        self.assertIn("costs an identity", card["rule"])
+        self.assertFalse(card["sources"]["play"]["verified"])
+        self.assertTrue(card["sources"]["fdroid"]["verified"])
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"])
     result = unittest.TextTestRunner(verbosity=0).run(suite)

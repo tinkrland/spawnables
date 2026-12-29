@@ -4408,6 +4408,123 @@ class TestAppSources(unittest.TestCase):
         self.assertTrue(card["sources"]["fdroid"]["verified"])
 
 
+from spawnables import atspi as atspi_mod
+from spawnables import computer as computer_mod
+from atspi_tree import Node, browser, desktop, strip, tab
+
+
+class TestAtspiTabs(unittest.TestCase):
+    """the accessibility reader: a fake tree, and the refusals that stop an empty answer lying."""
+
+    def test_three_tabs_are_read_verbatim_and_one_based(self):
+        tree = desktop(browser(tab("Mail"), tab("Docs", selected=True), tab("Chat")))
+        got = atspi_mod.atspi_tabs(desktop=tree)
+        self.assertTrue(got["ok"])
+        self.assertEqual(got["count"], 3)
+        self.assertEqual([t["title"] for t in got["tabs"]], ["Mail", "Docs", "Chat"])
+        self.assertEqual(got["selected"], 2)
+        self.assertEqual([t["index"] for t in got["tabs"]], [1, 2, 3])
+
+    def test_keys_are_offered_up_to_the_ceiling(self):
+        got = atspi_mod.atspi_tabs(desktop=desktop(browser(tab("a"), tab("b", selected=True))))
+        self.assertEqual(got["tabs"][0]["key"], "ctrl+1")
+        self.assertEqual(got["tabs"][1]["reachable"], "key")
+
+    def test_twelve_tabs_are_all_listed_and_ten_plus_has_no_key(self):
+        tree = desktop(browser(*[tab(f"t{i}", selected=(i == 1)) for i in range(1, 13)]))
+        got = atspi_mod.atspi_tabs(desktop=tree)
+        self.assertEqual(got["count"], 12)
+        self.assertEqual(got["tabs"][8]["key"], "ctrl+9", "the ninth tab is ctrl+9, the last-tab key")
+        self.assertIsNone(got["tabs"][9]["key"], "there is no ctrl+10")
+        self.assertEqual(got["beyond_keys"], [10, 11, 12])
+        self.assertEqual(got["tabs"][11]["reachable"], "next/prev only")
+        with self.assertRaises(ValueError):
+            computer_mod.tab_key(10)
+
+    def test_a_browser_without_a_tab_strip_refuses_instead_of_empty(self):
+        tree = desktop(Node(name="Chromium", role="frame", children=[]))
+        got = atspi_mod.atspi_tabs(desktop=tree)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "atspi-tree-empty")
+        self.assertNotIn("tabs", got, "an empty list here would be a claim")
+
+    def test_a_strip_with_no_tab_children_also_refuses(self):
+        tree = desktop(Node(name="Chromium", role="frame", children=[strip()]))
+        got = atspi_mod.atspi_tabs(desktop=tree)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "atspi-tree-empty")
+
+    def test_no_browser_registered_names_what_is_there(self):
+        tree = desktop(Node(name="gnome-shell", role="frame"))
+        got = atspi_mod.atspi_tabs(desktop=tree)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "no-browser-in-a11y-tree")
+        self.assertEqual(got["registered"], ["gnome-shell"])
+
+    def test_two_browsers_refuse_rather_than_merge_two_windows(self):
+        tree = desktop(browser(tab("a")), browser(tab("b"), name="Brave"))
+        got = atspi_mod.atspi_tabs(desktop=tree)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "ambiguous-browser")
+        self.assertEqual(got["windows"], ["Chromium", "Brave"])
+
+    def test_zero_selected_tabs_is_none_not_a_guess(self):
+        got = atspi_mod.atspi_tabs(desktop=desktop(browser(tab("a"), tab("b"))))
+        self.assertIsNone(got["selected"])
+
+    def test_two_selected_tabs_is_flagged_not_a_pick(self):
+        got = atspi_mod.atspi_tabs(desktop=desktop(browser(tab("a", selected=True),
+                                                         tab("b", selected=True))))
+        self.assertIsNone(got["selected"])
+        self.assertTrue(got["selected_ambiguous"])
+
+    def test_an_empty_title_is_preserved(self):
+        got = atspi_mod.atspi_tabs(desktop=desktop(browser(tab(""), tab("b", selected=True))))
+        self.assertEqual(got["tabs"][0]["title"], "")
+
+    def test_a_hidden_tab_is_marked_showing_false(self):
+        got = atspi_mod.atspi_tabs(desktop=desktop(browser(tab("a", selected=True, showing=False))))
+        self.assertFalse(got["tabs"][0]["showing"])
+
+    def test_a_missing_binding_is_a_named_refusal(self):
+        real = atspi_mod.load_desktop
+        atspi_mod.load_desktop = lambda: (None, {"ok": False, "reason": "atspi-unavailable",
+                                                 "why": atspi_mod.REFUSED["atspi-unavailable"],
+                                                 "detail": "pyatspi -> ImportError"})
+        try:
+            got = atspi_mod.atspi_tabs()
+        finally:
+            atspi_mod.load_desktop = real
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "atspi-unavailable")
+        self.assertIn("pyatspi", got["detail"])
+
+    def test_the_reader_never_shells_out(self):
+        import subprocess
+        real_run, real_system = subprocess.run, os.system
+        def boom(*a, **k):
+            raise AssertionError("the reader built an argv: that is the thing it refuses")
+        subprocess.run = boom
+        os.system = boom
+        try:
+            atspi_mod.atspi_tabs(desktop=desktop(browser(tab("a", selected=True))))
+        finally:
+            subprocess.run, os.system = real_run, real_system
+
+    def test_the_gate_keeps_list_on_the_plan_and_read_on_the_reader(self):
+        self.assertFalse(atspi_mod.ATSPI_GUEST_VERIFIED)
+        self.assertTrue(atspi_mod.atspi_tabs(desktop=desktop(browser(tab("a", selected=True))))
+                        ["ok"])
+        plan = computer_mod.atspi_tabs_plan()
+        self.assertTrue(plan["planned"])
+        self.assertFalse(plan["verified"])
+
+    def test_verified_stays_false_until_a_guest_says_otherwise(self):
+        got = atspi_mod.atspi_tabs(desktop=desktop(browser(tab("a", selected=True))))
+        self.assertFalse(got["verified"])
+        self.assertIn("javascript", got["caveat"])
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"])
     result = unittest.TextTestRunner(verbosity=0).run(suite)

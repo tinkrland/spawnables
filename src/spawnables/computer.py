@@ -134,7 +134,7 @@ TAB_KEYS = {
     "address": "ctrl+l",
 }
 
-TAB_OPS = ("list", "next", "prev", "new", "close", "reopen", "address", "switch", "cdp")
+TAB_OPS = ("list", "read", "next", "prev", "new", "close", "reopen", "address", "switch", "cdp")
 
 
 def tab_key(index):
@@ -297,7 +297,12 @@ class Computer:
         """
         if op not in TAB_OPS:
             return {"ok": False, "why": f"no tab op {op!r}; the ops are {', '.join(TAB_OPS)}"}
-        if op == "list":
+        if op in ("list", "read"):
+            from . import atspi
+            if op == "read" or atspi.ATSPI_GUEST_VERIFIED:
+                # the reader exists; the gate decides whether it is allowed to answer, because
+                # nobody has yet run it in a guest and the plan is the honest answer until then
+                return atspi.atspi_tabs()
             return atspi_tabs_plan()
         if op == "cdp":
             return {"ok": False, "why": REFUSED["cdp-on-a-stealth-lane"],

@@ -217,7 +217,8 @@ def focus_window(window_id):
 class Computer:
     """one desktop, driven through its adapter's exec seam, with sight enforced."""
 
-    def __init__(self, adapter, tool="xdotool", capture="import", timeout=60, clock=None):
+    def __init__(self, adapter, tool="xdotool", capture="import", timeout=60, clock=None,
+                 lease=None):
         if tool not in TOOLS:
             raise ValueError(f"unknown tool {tool!r}")
         if capture not in CAPTURES:
@@ -228,6 +229,9 @@ class Computer:
         self.steps = 0
         self.seen_at = None        # when that look happened, so an old frame cannot license a hand
         self.clock = clock or (lambda: __import__("time").monotonic())
+        # who holds the screen (spec/takeover.md). a human in a takeover link outranks the agent,
+        # because two drivers on one display fight over the cursor and neither can tell why
+        self.lease = lease
 
     # -- the seam ----------------------------------------------------------------------------------
 
@@ -339,6 +343,13 @@ class Computer:
         """perform one action, but only one the frame behind it can license."""
         if action == "observe":
             return {**self.observe(), "action": "observe"}   # looking is not a keystroke
+        if self.lease:
+            from . import takeover
+            allowed = takeover.may_drive(self.lease, "agent", now=int(self.clock()))
+            if not allowed["ok"]:
+                return {"ok": False, "action": action, "reason": "two-drivers",
+                        "holder": allowed.get("holder"), "why": allowed["why"],
+                        "until": allowed.get("until")}
         if self.frame is None and action != "move":
             return {"refused": True, "action": action, "why": REFUSED["blind-click"],
                     "needs": ["observe"]}

@@ -4637,6 +4637,158 @@ class TestGuestComposition(unittest.TestCase):
             self.assertIn(needle, text)
 
 
+from spawnables import takeover as take_mod
+
+
+class TestTakeoverLinks(unittest.TestCase):
+    """a takeover url is a bearer token with a screenshot attached."""
+
+    S = b"k" * 32
+
+    def mint(self, **kw):
+        return take_mod.mint("m-1", secret=self.S, now=1000, nonce="n1", **kw)
+
+    def test_a_link_names_one_machine_and_expires(self):
+        got = self.mint(ttl=900)
+        self.assertTrue(got["ok"])
+        self.assertEqual(got["expires_at"], 1900)
+        self.assertTrue(got["single_use"])
+        self.assertFalse(got["log_it"])
+        self.assertIn("/takeover/", got["url"])
+
+    def test_a_fresh_link_redeems(self):
+        got = take_mod.redeem(self.mint()["token"], "m-1", secret=self.S, now=1100)
+        self.assertTrue(got["ok"])
+        self.assertEqual(got["nonce"], "n1")
+        self.assertIn("consume", got["note"])
+
+    def test_a_used_link_refuses(self):
+        got = take_mod.redeem(self.mint()["token"], "m-1", secret=self.S, now=1100,
+                              consumed={"n1"})
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "reused-link")
+        self.assertIn("leaked", got["why"])
+
+    def test_a_dead_link_refuses_and_says_when(self):
+        got = take_mod.redeem(self.mint()["token"], "m-1", secret=self.S, now=5000)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "expired-link")
+        self.assertEqual(got["expired_at"], 1900)
+
+    def test_a_link_for_another_machine_refuses(self):
+        got = take_mod.redeem(self.mint()["token"], "m-2", secret=self.S, now=1100)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "wrong-machine")
+        self.assertEqual(got["minted_for"], "m-1")
+
+    def test_an_edited_token_fails_its_signature(self):
+        token = self.mint()["token"]
+        got = take_mod.redeem(token[:-3] + "AAA", "m-1", secret=self.S, now=1100)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "bad-signature")
+
+    def test_another_secret_cannot_redeem_it(self):
+        got = take_mod.redeem(self.mint()["token"], "m-1", secret=b"z" * 32, now=1100)
+        self.assertEqual(got["reason"], "bad-signature")
+
+    def test_ttl_outside_the_window_is_refused(self):
+        self.assertFalse(self.mint(ttl=10)["ok"])
+        self.assertFalse(self.mint(ttl=99999)["ok"])
+
+    def test_an_unknown_holder_is_refused(self):
+        self.assertFalse(self.mint(holder="robot")["ok"])
+
+
+class TestTakeoverLease(unittest.TestCase):
+    """two drivers, one screen: the agent yields or the human waits."""
+
+    def test_a_human_holding_the_screen_blocks_the_agent(self):
+        held = take_mod.lease("human", minutes=15, now=1000)
+        got = take_mod.may_drive(held, "agent", now=1100)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "two-drivers")
+
+    def test_the_holder_may_drive(self):
+        held = take_mod.lease("human", minutes=15, now=1000)
+        self.assertTrue(take_mod.may_drive(held, "human", now=1100)["ok"])
+
+    def test_a_lapsed_lease_frees_the_screen(self):
+        held = take_mod.lease("human", minutes=1, now=1000)
+        got = take_mod.may_drive(held, "agent", now=1100)
+        self.assertTrue(got["ok"])
+        self.assertIn("lapsed", got["why"])
+
+    def test_no_lease_means_nobody_holds_it(self):
+        self.assertTrue(take_mod.may_drive(None, "agent")["ok"])
+
+    def test_the_computer_refuses_to_type_while_a_human_holds_it(self):
+        import time as _time
+        held = take_mod.lease("human", minutes=15, now=int(_time.time()))
+        c = computer.Computer(_Frames(), lease=held)
+        got = c.act("key", combo="ctrl+l")
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "two-drivers")
+        self.assertEqual(got["holder"], "human")
+
+    def test_the_computer_still_lets_the_agent_type_without_a_lease(self):
+        c = computer.Computer(_Frames())
+        self.assertTrue(c.observe()["ok"])
+        got = c.act("key", combo="ctrl+l")
+        self.assertNotEqual(got.get("reason"), "two-drivers")
+
+
+class TestTakeoverTransport(unittest.TestCase):
+    """what actually carries pixels and input, per guest."""
+
+    def test_desktops_get_ssh_vnc_and_phones_get_scrcpy(self):
+        self.assertEqual(take_mod.transport_for("linux")["transport"], "ssh-vnc")
+        self.assertEqual(take_mod.transport_for("android")["transport"], "scrcpy")
+
+    def test_ios_is_watch_only_and_a_takeover_refuses_its_input(self):
+        got = take_mod.transport_for("ios")
+        self.assertEqual(got["carries"], "pixels only")
+        plan = take_mod.plan("m-1", guest="ios")
+        self.assertFalse(plan["ok"])
+        self.assertIn(take_mod.REFUSED["watch-only-input-refused"], plan["refusals"])
+
+    def test_a_watch_only_guest_can_still_be_opened_to_look(self):
+        plan = take_mod.plan("m-1", guest="ios", watch_only_ok=True)
+        self.assertTrue(plan["ok"])
+        self.assertIn(take_mod.REFUSED["watch-only-input-refused"], plan["warnings"])
+
+    def test_an_unknown_guest_has_no_transport(self):
+        got = take_mod.transport_for("toaster")
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "no-transport")
+        self.assertIn("android", got["known"])
+
+    def test_a_paused_machine_has_no_screen_to_take_over(self):
+        plan = take_mod.plan("m-1", guest="linux", state="frozen")
+        self.assertFalse(plan["ok"])
+        self.assertIn(take_mod.REFUSED["not-live"], plan["refusals"])
+
+    def test_a_live_plan_mints_a_link_and_a_lease_and_stays_unverified(self):
+        plan = take_mod.plan("m-1", guest="linux", base="https://cp.test")
+        self.assertTrue(plan["ok"])
+        self.assertIn("/takeover/", plan["link"]["url"])
+        self.assertEqual(plan["lease"]["holder"], "human")
+        self.assertFalse(plan["verified"])
+        self.assertTrue(plan["why_unverified"])
+        self.assertIn(take_mod.REFUSED["clipboard-is-an-identity-leak"], plan["warnings"])
+
+    def test_no_transport_is_claimed_as_built(self):
+        for name, spec in take_mod.TRANSPORTS.items():
+            self.assertFalse(spec["verified"], name)
+            self.assertTrue(spec["why_not_done"], name)
+
+    def test_the_spec_and_the_code_agree(self):
+        text = (pathlib.Path(__file__).resolve().parents[1] / "spec/takeover.md").read_text()
+        text = re.sub(r"\s+", " ", text.lower())
+        for needle in ("bearer token with a screenshot attached", "single use", "two drivers",
+                       "clipboard", "takeover_secret"):
+            self.assertIn(needle, text)
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"])
     result = unittest.TextTestRunner(verbosity=0).run(suite)

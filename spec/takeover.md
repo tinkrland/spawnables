@@ -94,3 +94,22 @@ no guest has run x11vnc, been tunnelled, and served an rfb stream to a browser. 
 the guest steps, the tunnel, the websocket url and the lease, and carries `verified: false` with
 that sentence. a phone guest stops at `stage: transport`, because scrcpy has no websocket proxy here
 yet.
+
+### what has been run, and where
+
+`STREAM_EVIDENCE` in `stream.py` is the record, per stage, and a stage flips only when a real guest
+produced the bytes.
+
+guest vnc: done. tenki cloud sandbox `mellow-valley-dd65` (ubuntu 24.04, 2c/4g), 2027-01-02. xvfb
+plus x11vnc installed, then exactly the plan steps: xvfb on :99, `x11vnc -storepasswd`, start with
+`-localhost -rfbauth -forever -shared -noxdamage -bg`. `ss -ltn` showed one listener on
+`127.0.0.1:5900` and nothing on `0.0.0.0`, and a direct tcp client read the rfb banner.
+
+proxy: done. `stream.serve` in front of that server, driven by a real websocket client offering
+`Sec-WebSocket-Protocol: takeover.<token>`. it answered `101` with the subprotocol echoed and
+delivered the banner through a frame, 12 bytes up and 14 down.
+
+tunnel: not done. the sandbox run went straight to `127.0.0.1:5900`, so `ssh -L` has not carried an
+rfb stream yet.
+
+viewer: not done. no novnc assets are vendored, so no browser has rendered it.

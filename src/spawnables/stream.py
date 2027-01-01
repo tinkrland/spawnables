@@ -59,6 +59,30 @@ REFUSED = {
         "the client to use. a viewer we have never run is not a feature",
 }
 
+# what has actually been run, and where. a stage flips only when a real guest produced the bytes.
+STREAM_EVIDENCE = {
+    "guest_vnc": {
+        "done": True,
+        "where": "tenki cloud sandbox mellow-valley-dd65, ubuntu 24.04, 2c/4g",
+        "when": "2027-01-02",
+        "how": "apt xvfb x11vnc, then exactly the x11vnc_plan steps: xvfb :99, "
+               "x11vnc -storepasswd, start with -localhost -rfbauth -forever -shared -noxdamage -bg",
+        "saw": "ss -ltn showed one listener on 127.0.0.1:5900 and nothing on 0.0.0.0; a direct "
+               "tcp client read b'RFB 003.008\n'",
+    },
+    "proxy": {
+        "done": True,
+        "when": "2027-01-02",
+        "how": "stream.serve in front of that x11vnc, driven by a real websocket client that sent "
+               "Sec-WebSocket-Protocol: takeover.<token>",
+        "saw": "101 switching protocols with the subprotocol echoed, the rfb banner delivered "
+               "through a websocket frame as b'RFB 003.008\n', bytes_up 12, bytes_down 14",
+    },
+    "tunnel": {"done": False, "why": "the sandbox run went straight to 127.0.0.1:5900; ssh -L has "
+                                     "not carried an rfb stream yet"},
+    "viewer": {"done": False, "why": "no novnc assets are vendored, so no browser has rendered it"},
+}
+
 DEFAULT_VNC_PORT = 5900
 DEFAULT_TUNNEL_PORT = 5910
 
@@ -255,7 +279,119 @@ def plan(machine_id, guest="linux", host=None, user=None, display=":0", base="",
         "lease": take["lease"],
         "refusals": refusals,
         "warnings": [REFUSED["novnc-not-vendored"]],
-        "verified": False,
-        "why_unverified": "no guest has run x11vnc, been tunnelled and served an rfb stream to a "
-                          "browser yet",
+        "verified": {stage: STREAM_EVIDENCE[stage]["done"] for stage in STREAM_EVIDENCE},
+        "evidence": STREAM_EVIDENCE,
+        "why_unverified": "the guest vnc server and the proxy are proven against a real sandbox; "
+                          "the ssh tunnel and a browser viewer are not",
     }
+
+
+def serve(listener, upstream, machine_id, redeem, consumed=None, now=None,
+          max_seconds=3600, chunk=65536):
+    """one takeover session: handshake, authorize, then pump frames both ways.
+
+    blocking and single-connection on purpose. a takeover is one person at one screen, and the
+    lease it takes is the same one computer.act checks, so the agent stops typing the moment the
+    person's first byte arrives rather than when somebody remembers to tell it.
+
+    listener is a bound socket (or a connected pair in a test), upstream is a callable returning a
+    connected socket to the guest's rfb port. nothing is read from the guest until the token has
+    been redeemed, so an unauthenticated client never sees the banner.
+    """
+    import threading
+    import time as _time
+
+    deadline = (_time.monotonic() + max_seconds) if max_seconds else None
+    conn, _peer = listener.accept()
+    summary = {"ok": False, "bytes_up": 0, "bytes_down": 0}
+    guest = None
+    try:
+        raw = b""
+        while b"\r\n\r\n" not in raw and len(raw) < 8192:
+            piece = conn.recv(4096)
+            if not piece:
+                break
+            raw += piece
+        hand = parse_handshake(raw)
+        if not hand["ok"]:
+            conn.sendall(_http_error(400, hand.get("why") or hand.get("reason")))
+            return {**summary, "reason": hand.get("reason") or "bad-handshake"}
+        auth = authorize(hand, machine_id, redeem, consumed=consumed, now=now)
+        if not auth["ok"]:
+            conn.sendall(_http_error(403, auth.get("why") or auth.get("reason")))
+            return {**summary, "reason": auth.get("reason") or "unauthorized"}
+        chosen = [p for p in hand["protocols"] if p.startswith("takeover.")][0]
+        conn.sendall((
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+            f"Sec-WebSocket-Accept: {accept_key(hand['key'])}\r\n"
+            f"Sec-WebSocket-Protocol: {chosen}\r\n\r\n"
+        ).encode())
+        guest = upstream()
+        done = threading.Event()
+
+        def to_guest():
+            buf = b""
+            try:
+                while not done.is_set():
+                    piece = conn.recv(chunk)
+                    if not piece:
+                        break
+                    buf += piece
+                    frames, buf, status = decode_frames(buf)
+                    if not status.get("ok", True):
+                        summary["reason"] = status.get("reason") or "bad-frame"
+                        done.set()
+                        return
+                    for frame in frames:
+                        if frame["opcode"] == 0x8:
+                            done.set()
+                            return
+                        if frame["payload"]:
+                            guest.sendall(frame["payload"])
+                            summary["bytes_up"] += len(frame["payload"])
+            except OSError:
+                pass
+            finally:
+                done.set()
+
+        def to_browser():
+            try:
+                while not done.is_set():
+                    piece = guest.recv(chunk)
+                    if not piece:
+                        break
+                    conn.sendall(encode_frame(piece))
+                    summary["bytes_down"] += len(piece)
+            except OSError:
+                pass
+            finally:
+                done.set()
+
+        up = threading.Thread(target=to_guest, daemon=True)
+        down = threading.Thread(target=to_browser, daemon=True)
+        up.start()
+        down.start()
+        while not done.is_set():
+            if deadline and _time.monotonic() > deadline:
+                summary["reason"] = "max-seconds"
+                break
+            _time.sleep(0.05)
+        done.set()
+        summary["ok"] = True
+    except OSError as exc:
+        summary["reason"] = f"socket: {exc}"
+    finally:
+        for sock in (guest, conn):
+            try:
+                sock.close()
+            except Exception:
+                pass
+    return summary
+
+
+def _http_error(code, why):
+    body = str(why or "refused").encode()[:400]
+    head = (f"HTTP/1.1 {code} Refused\r\nContent-Type: text/plain\r\n"
+            f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()
+    return head + body

@@ -4931,7 +4931,8 @@ class TestStreamPlan(unittest.TestCase):
         got = stream_mod.plan("m-1", guest="linux", host="10.0.0.5", user="spawn")
         self.assertTrue(got["ok"])
         self.assertIn(stream_mod.REFUSED["novnc-not-vendored"], got["warnings"])
-        self.assertFalse(got["verified"])
+        self.assertFalse(got["verified"]["viewer"],
+                         "the viewer is the stage novnc would fix")
         self.assertIn("takeover.<token>", got["protocol"])
 
     def test_a_phone_guest_has_no_websocket_proxy_yet(self):
@@ -4944,6 +4945,96 @@ class TestStreamPlan(unittest.TestCase):
         self.assertTrue(got["ok"])
         from spawnables import takeover as t
         self.assertFalse(t.plan("m-1", guest="linux", state="frozen")["ok"])
+
+
+class TestStreamServe(unittest.TestCase):
+    """the pump, driven over a real local socket so the framing is exercised end to end."""
+
+    SECRET = b"s" * 32
+
+    def _redeem(self, token, machine_id, now=None, consumed=None):
+        from spawnables import takeover as take
+        return take.redeem(token, machine_id, secret=self.SECRET, now=1100, consumed=consumed)
+
+    def _run(self, token, guest_reply=b"RFB 003.008\n", client_payload=b"RFB"):
+        import socket as _s
+        import threading as _t
+        from spawnables import stream as st
+        listener = _s.socket(_s.AF_INET, _s.SOCK_STREAM)
+        listener.setsockopt(_s.SOL_SOCKET, _s.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        guest_side, proxy_side = _s.socketpair()
+        seen = {}
+        out = {}
+
+        def run():
+            out["summary"] = st.serve(listener, lambda: proxy_side, "m-1", self._redeem,
+                                      max_seconds=5)
+
+        thread = _t.Thread(target=run, daemon=True)
+        thread.start()
+        client = _s.create_connection(("127.0.0.1", port), 5)
+        client.sendall((
+            "GET /takeover.ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
+            "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            f"Sec-WebSocket-Protocol: takeover.{token}\r\n\r\n"
+        ).encode())
+        head = client.recv(4096)
+        seen["head"] = head
+        if b"101" in head:
+            client.sendall(st.encode_frame(client_payload, mask=b"abcd"))
+            seen["upstream"] = guest_side.recv(64)
+            guest_side.sendall(guest_reply)
+            buf = b""
+            while len(buf) < 4:
+                buf += client.recv(4096)
+            frames, _rest, _status = st.decode_frames(buf)
+            seen["down"] = frames[0]["payload"]
+        client.close()
+        thread.join(6)
+        return seen, out.get("summary", {})
+
+    def test_a_redeemed_token_pumps_both_ways(self):
+        from spawnables import takeover as take
+        minted = take.mint("m-1", ttl=900, secret=self.SECRET, now=1000, nonce="n9")
+        seen, summary = self._run(minted["token"])
+        self.assertIn(b"101", seen["head"])
+        self.assertEqual(seen["upstream"], b"RFB")
+        self.assertEqual(seen["down"], b"RFB 003.008\n",
+                         "the banner has to arrive through frames, not raw")
+        self.assertTrue(summary["ok"])
+        self.assertEqual(summary["bytes_up"], 3)
+
+    def test_a_bad_token_never_reaches_the_guest(self):
+        seen, summary = self._run("notatoken")
+        self.assertIn(b"403", seen["head"])
+        self.assertNotIn("upstream", seen, "no byte may cross before the token is redeemed")
+        self.assertFalse(summary["ok"])
+
+
+class TestStreamEvidence(unittest.TestCase):
+    """verified is per stage, and a stage only flips when a guest produced the bytes."""
+
+    def test_the_guest_and_the_proxy_are_proven_and_the_rest_is_not(self):
+        from spawnables import stream as st
+        got = st.plan("m-1", "linux", host="10.0.0.5", user="spawn")
+        self.assertTrue(got["verified"]["guest_vnc"])
+        self.assertTrue(got["verified"]["proxy"])
+        self.assertFalse(got["verified"]["tunnel"], "ssh -L has not carried an rfb stream yet")
+        self.assertFalse(got["verified"]["viewer"], "no viewer assets are vendored")
+
+    def test_the_evidence_names_where_and_what_was_seen(self):
+        from spawnables import stream as st
+        for stage in ("guest_vnc", "proxy"):
+            record = st.STREAM_EVIDENCE[stage]
+            self.assertTrue(record["done"])
+            self.assertIn("saw", record)
+            self.assertIn("when", record)
+        self.assertIn("127.0.0.1:5900", st.STREAM_EVIDENCE["guest_vnc"]["saw"])
+        self.assertIn("RFB 003.008", st.STREAM_EVIDENCE["proxy"]["saw"])
 
 
 if __name__ == "__main__":

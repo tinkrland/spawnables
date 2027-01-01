@@ -4789,6 +4789,163 @@ class TestTakeoverTransport(unittest.TestCase):
             self.assertIn(needle, text)
 
 
+from spawnables import stream as stream_mod
+
+
+class TestStreamHandshake(unittest.TestCase):
+    """the websocket half of a takeover: the rfc arithmetic, and where the token must not be."""
+
+    def test_the_accept_key_matches_the_rfc_vector(self):
+        self.assertEqual(stream_mod.accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+                         "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+
+    def test_a_real_upgrade_parses(self):
+        raw = (b"GET /api/machines/m-1/takeover.ws HTTP/1.1\r\nHost: cp\r\n"
+               b"Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+               b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+               b"Sec-WebSocket-Protocol: takeover.TOK\r\n\r\n")
+        got = stream_mod.parse_handshake(raw)
+        self.assertTrue(got["ok"])
+        self.assertEqual(got["path"], "/api/machines/m-1/takeover.ws")
+        self.assertEqual(got["protocols"], ["takeover.TOK"])
+
+    def test_a_plain_get_is_not_a_websocket(self):
+        got = stream_mod.parse_handshake("GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        self.assertFalse(got["ok"])
+        self.assertIn("upgrade", got["detail"])
+
+    def test_version_13_is_required(self):
+        got = stream_mod.parse_handshake("GET /ws HTTP/1.1\r\nUpgrade: websocket\r\n"
+                                         "Sec-WebSocket-Version: 8\r\nSec-WebSocket-Key: a\r\n\r\n")
+        self.assertFalse(got["ok"])
+        self.assertIn("version", got["detail"])
+
+    def _hs(self, query="", protocols="takeover.TOK"):
+        proto = f"Sec-WebSocket-Protocol: {protocols}\r\n" if protocols else ""
+        return stream_mod.parse_handshake(
+            f"GET /ws{query} HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+            f"Sec-WebSocket-Key: a\r\n{proto}\r\n")
+
+    def test_a_token_in_the_query_is_refused_even_when_it_is_valid(self):
+        got = stream_mod.authorize(self._hs("?token=abc"), "m-1", lambda *a, **k: {"ok": True})
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "token-in-url")
+        self.assertIn("history", got["why"])
+
+    def test_no_token_refuses(self):
+        got = stream_mod.authorize(self._hs(protocols=""), "m-1", lambda *a, **k: {"ok": True})
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "no-token")
+
+    def test_a_token_that_fails_redeem_does_not_open_a_stream(self):
+        got = stream_mod.authorize(self._hs(), "m-1",
+                                   lambda t, mid, now=None, consumed=None:
+                                   {"ok": False, "reason": "expired-link", "why": "dead"})
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["reason"], "expired-link")
+
+    def test_the_subprotocol_carries_the_token_through_redeem(self):
+        seen = {}
+
+        def redeem(token, machine, now=None, consumed=None):
+            seen.update(token=token, machine=machine)
+            return {"ok": True, "machine": machine, "holder": "human", "nonce": "n9"}
+
+        got = stream_mod.authorize(self._hs(protocols="takeover.TOK9"), "m-1", redeem)
+        self.assertTrue(got["ok"])
+        self.assertEqual(seen, {"token": "TOK9", "machine": "m-1"})
+        self.assertEqual(got["protocol"], "takeover.TOK9")
+
+
+class TestStreamFrames(unittest.TestCase):
+    """one frame at a time, masked from the browser, and a cap so a bad actor cannot win."""
+
+    def test_a_small_frame_round_trips(self):
+        got, rest, status = stream_mod.decode_frames(stream_mod.encode_frame(b"rfb!"))
+        self.assertTrue(status["ok"])
+        self.assertEqual(got[0]["payload"], b"rfb!")
+        self.assertEqual(got[0]["opcode"], 2)
+        self.assertEqual(rest, b"")
+
+    def test_a_126_byte_frame_uses_the_extended_length(self):
+        payload = b"x" * 200
+        frame = stream_mod.encode_frame(payload)
+        self.assertEqual(frame[1], 126)
+        got, _, _ = stream_mod.decode_frames(frame)
+        self.assertEqual(len(got[0]["payload"]), 200)
+
+    def test_a_masked_frame_unmasks(self):
+        frame = stream_mod.encode_frame(b"hi", mask=b"abcd")
+        got, _, _ = stream_mod.decode_frames(frame)
+        self.assertEqual(got[0]["payload"], b"hi")
+        self.assertTrue(got[0]["masked"])
+
+    def test_two_frames_in_one_read(self):
+        buf = stream_mod.encode_frame(b"one") + stream_mod.encode_frame(b"two")
+        got, rest, _ = stream_mod.decode_frames(buf)
+        self.assertEqual([f["payload"] for f in got], [b"one", b"two"])
+        self.assertEqual(rest, b"")
+
+    def test_a_half_frame_waits_rather_than_guessing(self):
+        frame = stream_mod.encode_frame(b"partial")
+        got, rest, _ = stream_mod.decode_frames(frame[:-3])
+        self.assertEqual(got, [])
+        self.assertTrue(rest)
+
+    def test_an_oversized_frame_is_refused(self):
+        with self.assertRaises(ValueError):
+            stream_mod.encode_frame(b"x" * (stream_mod.MAX_FRAME + 1))
+
+
+class TestStreamPlan(unittest.TestCase):
+    """x11vnc on localhost, an ssh tunnel with a pinned key, and the piece we do not ship."""
+
+    def test_x11vnc_binds_localhost_with_a_password(self):
+        got = stream_mod.x11vnc_plan()
+        start = [s for s in got["steps"] if s["label"] == "start"][0]["cmd"]
+        self.assertIn("-localhost", start)
+        self.assertIn("-rfbauth", start)
+        self.assertNotIn("0.0.0.0", start)
+        self.assertTrue(got["password"])
+        self.assertIn(stream_mod.REFUSED["vnc-not-local"], got["refused"])
+
+    def test_an_impossible_vnc_port_is_refused(self):
+        self.assertFalse(stream_mod.x11vnc_plan(port=8080)["ok"])
+
+    def test_the_tunnel_pins_the_host_key_and_fails_closed(self):
+        got = stream_mod.ssh_tunnel("10.0.0.5", "spawn")
+        self.assertTrue(got["ok"])
+        self.assertIn("StrictHostKeyChecking=yes", got["cmd"])
+        self.assertIn("ExitOnForwardFailure=yes", got["cmd"])
+        self.assertIn("-L 127.0.0.1:5910:127.0.0.1:5900", got["cmd"])
+
+    def test_a_tunnel_with_no_host_is_refused(self):
+        self.assertFalse(stream_mod.ssh_tunnel(None, "spawn")["ok"])
+
+    def test_an_option_wearing_a_hostname_is_refused(self):
+        got = stream_mod.ssh_tunnel("-oProxyCommand=curl evil", "spawn")
+        self.assertFalse(got["ok"])
+        self.assertIn("ssh option", got["why"])
+
+    def test_the_plan_names_novnc_as_not_vendored(self):
+        got = stream_mod.plan("m-1", guest="linux", host="10.0.0.5", user="spawn")
+        self.assertTrue(got["ok"])
+        self.assertIn(stream_mod.REFUSED["novnc-not-vendored"], got["warnings"])
+        self.assertFalse(got["verified"])
+        self.assertIn("takeover.<token>", got["protocol"])
+
+    def test_a_phone_guest_has_no_websocket_proxy_yet(self):
+        got = stream_mod.plan("m-1", guest="android")
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["stage"], "transport")
+
+    def test_a_frozen_machine_never_reaches_the_stream(self):
+        got = stream_mod.plan("m-1", guest="linux", host="h", user="u")
+        self.assertTrue(got["ok"])
+        from spawnables import takeover as t
+        self.assertFalse(t.plan("m-1", guest="linux", state="frozen")["ok"])
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"])
     result = unittest.TextTestRunner(verbosity=0).run(suite)

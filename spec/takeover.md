@@ -64,3 +64,33 @@ not a config flag.
 what is built: the token, the lease, the refusals, the plan. what is not: the stream. a takeover
 url that opens a websocket into a guest's x11vnc is the next build, and until it exists the card
 says `verified: false` with the reason per transport.
+
+## the stream itself (`stream.py`)
+
+four pieces, none of them a codec:
+
+1. **x11vnc in the guest**, on `127.0.0.1` only, with a password generated per session and thrown
+   away with it (`-rfbauth`, `chmod 600`). a vnc server on `0.0.0.0` is an open desktop on the
+   internet, and rfb auth is weak enough without handing it a public port. the proof it works is a
+   listening socket (`ss -ltn | grep 127.0.0.1:5900`), not a process in `ps`.
+2. **an ssh tunnel** from the control plane to that port: `-N -L 127.0.0.1:5910:127.0.0.1:5900`
+   with `ExitOnForwardFailure=yes` and `StrictHostKeyChecking=yes`. a takeover tunnel that accepts
+   any host key is how a control plane hands a desktop to whoever answered first.
+3. **a websocket proxy** speaking rfb to the browser. the handshake is thirty lines of stdlib
+   hashing (`accept_key` matches the rfc vector), frames are capped at a megabyte, and client frames
+   are unmasked on the way in.
+4. **novnc's assets, which we do not ship.** the route hands out the websocket url and names the
+   client to use. a viewer we have never run is not a feature.
+
+### the token rides the subprotocol, not the url
+
+a query string lands in access logs, the browser's history and every proxy in between, so the token
+travels as `Sec-WebSocket-Protocol: takeover.<token>` and a token found in the query is a **refusal**
+(`token-in-url`), not a fallback. redemption runs before a single rfb byte moves.
+
+### what is still not true
+
+no guest has run x11vnc, been tunnelled, and served an rfb stream to a browser. `plan()` assembles
+the guest steps, the tunnel, the websocket url and the lease, and carries `verified: false` with
+that sentence. a phone guest stops at `stage: transport`, because scrcpy has no websocket proxy here
+yet.

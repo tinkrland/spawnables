@@ -1,0 +1,12 @@
+[Unit]
+Description=spawnables thaw every tenth day of the month
+
+[Timer]
+# day-of-month */10 gives gaps of 10, 10, 10 and 11 days across a year: the longest is 11, the ceiling
+# is 12, and whatsapp logs out at 14. the odd hour is deliberate: not a round minute anybody else picks
+OnCalendar=*-*-01/10 03:17:00
+Persistent=true
+RandomizedDelaySec=900
+
+[Install]
+WantedBy=timers.target

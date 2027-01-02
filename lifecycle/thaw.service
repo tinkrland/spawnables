@@ -1,0 +1,12 @@
+[Unit]
+Description=spawnables thaw: wake the paired android guest long enough for whatsapp to see the session
+Documentation=https://github.com/tinkrland/spawnables/blob/main/lifecycle/readme.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+# the schedule lives here, on the host, because a timer inside a sleeping guest never fires on time
+ExecStart=/usr/bin/python3 -m spawnables.thaw --machine %h/.config/spawnables/thaw-machine --ran
+Environment=PYTHONPATH=%h/spawnables/src
+# a thaw that cannot reach the guest should fail loudly and leave the state file alone
+TimeoutStartSec=15min

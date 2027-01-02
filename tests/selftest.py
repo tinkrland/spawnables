@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import pathlib
+import datetime as dt
 import unittest
 from pathlib import Path
 
@@ -5036,6 +5037,95 @@ class TestStreamEvidence(unittest.TestCase):
         self.assertIn("127.0.0.1:5900", st.STREAM_EVIDENCE["guest_vnc"]["saw"])
         self.assertIn("RFB 003.008", st.STREAM_EVIDENCE["proxy"]["saw"])
 
+
+class TestTheThawKeepsThePairingAlive(unittest.TestCase):
+    """whatsapp logs out a linked web session at fourteen days offline, so the guest is woken inside that."""
+
+    def setUp(self):
+        import tempfile
+        from spawnables import thaw
+        self.thaw = thaw
+        self.env = {"SPAWNABLES_THAW_STATE": os.path.join(tempfile.mkdtemp(), "thaw.json")}
+        self.now = dt.datetime(2027, 1, 2, 12, 0, tzinfo=dt.timezone.utc)
+
+    def test_the_window_opens_at_ten_days_and_the_logout_is_fourteen(self):
+        self.assertEqual(self.thaw.WHATSAPP_LOGOUT_DAYS, 14)
+        self.assertEqual(self.thaw.THAW_EVERY_DAYS, 10)
+        self.assertLess(self.thaw.THAW_CEILING_DAYS, self.thaw.WHATSAPP_LOGOUT_DAYS)
+        fresh = self.thaw.due(None, now=self.now)
+        self.assertTrue(fresh["due"], "never thawed means thaw now")
+        inside = self.thaw.due((self.now - dt.timedelta(days=4)).isoformat(), now=self.now)
+        self.assertFalse(inside["due"])
+        open_ = self.thaw.due((self.now - dt.timedelta(days=10)).isoformat(), now=self.now)
+        self.assertTrue(open_["due"])
+        self.assertEqual(open_["due_since"], self.now.date().isoformat(),
+                         "the window opened ten days after the last thaw, which is today")
+        self.assertIsNone(open_["next_due_on"], "a window that is open has no next date, only a since")
+
+    def test_late_is_said_out_loud_and_past_fourteen_it_is_a_repair_not_a_refresh(self):
+        late = self.thaw.due((self.now - dt.timedelta(days=13)).isoformat(), now=self.now)
+        self.assertTrue(late["late"])
+        self.assertIn("whatsapp logs out at 14", late["why"])
+        expired = self.thaw.due((self.now - dt.timedelta(days=15)).isoformat(), now=self.now)
+        self.assertTrue(expired["expired"])
+        self.assertIn("re-pair", expired["why"])
+
+    def test_the_schedule_is_host_side_and_its_longest_gap_fits_the_ceiling(self):
+        said = self.thaw.cron()
+        self.assertIn("1,11,21", said["line"])
+        self.assertLessEqual(said["max_gap_days"], self.thaw.THAW_CEILING_DAYS,
+                             "a schedule whose worst gap is past the ceiling is a schedule that misses")
+        self.assertLess(said["max_gap_days"], self.thaw.WHATSAPP_LOGOUT_DAYS)
+        self.assertEqual(said["runs_on"], "the host, not the guest",
+                         "duty's first fact: a guest timer cannot wake a sleeping guest")
+
+    def test_a_thaw_from_a_new_exit_is_refused_because_that_is_the_check_it_exists_to_avoid(self):
+        said = self.thaw.plan("guest-1", exit_ip="203.0.113.9", pinned_exit="203.0.113.7", env=self.env,
+                              now=self.now)
+        self.assertFalse(said["ok"])
+        self.assertIn("a login from a new ip", said["problems"][0]["why"])
+        self.assertEqual(said["problems"][0]["pinned"], "203.0.113.7")
+
+    def test_no_pin_no_thaw_because_every_run_would_be_a_new_place(self):
+        said = self.thaw.plan("guest-1", exit_ip="203.0.113.9", env=self.env, now=self.now)
+        self.assertFalse(said["ok"])
+        self.assertIn("pinned", said["problems"][0]["why"])
+
+    def test_a_logged_out_session_is_reported_rather_than_thawed(self):
+        said = self.thaw.plan("guest-1", exit_ip="203.0.113.7", pinned_exit="203.0.113.7", session="STOPPED",
+                              env=self.env, now=self.now)
+        self.assertFalse(said["ok"])
+        self.assertIn("cannot be thawed back", said["problems"][0]["why"])
+
+    def test_a_second_wake_inside_the_window_buys_nothing(self):
+        self.thaw.record("203.0.113.7", session="WORKING", when=self.now - dt.timedelta(days=2), env=self.env)
+        said = self.thaw.plan("guest-1", exit_ip="203.0.113.7", env=self.env, now=self.now)
+        self.assertFalse(said["ok"])
+        self.assertTrue(any("a second wake inside the window" in p["why"] for p in said["problems"]))
+
+    def test_a_recorded_thaw_makes_the_next_one_due_and_keeps_the_exit(self):
+        first = self.thaw.record("203.0.113.7", session="working", when=self.now - dt.timedelta(days=11),
+                                 env=self.env)
+        self.assertEqual(first["runs"], 1)
+        said = self.thaw.plan("guest-1", exit_ip="203.0.113.7", env=self.env, now=self.now)
+        self.assertTrue(said["ok"], said["problems"])
+        self.assertEqual(said["pinned_exit"], "203.0.113.7", "the exit carries forward without being re-pinned")
+        self.assertEqual(said["seconds_awake"], 60)
+        self.assertEqual(said["buys"], "presence, not messages")
+
+    def test_a_plan_admits_no_session_has_been_kept_alive_by_it_yet(self):
+        said = self.thaw.plan("guest-1", exit_ip="203.0.113.7", pinned_exit="203.0.113.7", env=self.env,
+                              now=self.now)
+        self.assertFalse(said["honest"]["verified"])
+        self.assertIn("fourteen-day", said["honest"]["why"])
+
+    def test_an_unreadable_state_file_is_treated_as_never_thawed_and_says_so(self):
+        pathlib.Path(self.env["SPAWNABLES_THAW_STATE"]).parent.mkdir(parents=True, exist_ok=True)
+        pathlib.Path(self.env["SPAWNABLES_THAW_STATE"]).write_text("{not json", encoding="utf-8")
+        held = self.thaw.state(self.env)
+        self.assertIsNone(held["last_thawed_at"])
+        self.assertIn("could not be read", held["note"])
+        self.assertTrue(self.thaw.due(held["last_thawed_at"], now=self.now)["due"])
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"])

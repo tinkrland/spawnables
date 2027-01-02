@@ -102,44 +102,28 @@ def due(last_thawed_at=None, now=None, every_days=THAW_EVERY_DAYS):
     return said
 
 
-def cron(day_of_month="1,11,21", hour=3, minute=17):
-    """the host-side schedule, and the honest arithmetic of what a day-of-month cron actually gives."""
-    line = f"{int(minute)} {int(hour)} {day_of_month} * *"
-    gaps = _gaps(day_of_month)
-    return {"line": line, "max_gap_days": max(gaps), "min_gap_days": min(gaps),
-            "within_ceiling": max(gaps) <= THAW_CEILING_DAYS,
-            "why": (f"days 1, 11 and 21 of each month give gaps of {sorted(set(gaps))} days across a year, so "
-                    f"the longest is {max(gaps)} and the ceiling is {THAW_CEILING_DAYS}; the logout is "
-                    f"{WHATSAPP_LOGOUT_DAYS}, and the three-day margin is what a failed run spends"),
+def cron(hour=3, minute=17):
+    """the host-side schedule: a daily tick, and the state file is what makes it exactly ten days.
+
+    owner, 2027-01-02: "let's do ten then", which is the point. a day-of-month field cannot say
+    every ten days without doubling at a month boundary, and the doubling is the wrong kind of
+    wrong: it thaws twice inside two days and then skips, which is exactly the pattern a pairing
+    notices. so the timer ticks every night at an odd minute, due() gates it at ten days, and the
+    state file is the clock. an early tick is a skip and costs nothing, and a missed night is
+    caught the next one, which puts the worst case at eleven days: inside the ceiling of twelve,
+    and three days short of the logout at fourteen.
+    """
+    line = f"{int(minute)} {int(hour)} * * *"
+    worst = THAW_EVERY_DAYS + 1
+    return {"line": line, "ticks": "daily", "cadence_days": THAW_EVERY_DAYS,
+            "max_gap_days": worst,
+            "within_ceiling": worst <= THAW_CEILING_DAYS,
+            "why": (f"a daily tick and a {THAW_EVERY_DAYS}-day gate gives exactly {THAW_EVERY_DAYS} days, "
+                    f"and one missed night makes it {worst}: the ceiling is {THAW_CEILING_DAYS} and the "
+                    f"logout is {WHATSAPP_LOGOUT_DAYS}, so a miss still leaves "
+                    f"{WHATSAPP_LOGOUT_DAYS - worst} days of room to notice"),
             "runs_on": "the host, not the guest",
             "refuses": {"guest-timer": REFUSES["guest-timer"]}}
-
-
-def _gaps(day_of_month, year=2027):
-    days = []
-    for month in range(1, 13):
-        day = 1
-        while True:
-            try:
-                stamp = dt.date(year, month, day)
-            except ValueError:
-                break
-            if _matches(day, day_of_month):
-                days.append(stamp)
-            day += 1
-    gaps = [(b - a).days for a, b in zip(days, days[1:])]
-    return gaps or [0]
-
-
-def _matches(day, pattern):
-    """a cron day-of-month field, as far as this needs one: a list, a star, or a star with a step."""
-    pattern = str(pattern or "").strip()
-    if pattern in ("*", ""):
-        return True
-    if pattern.startswith("*/"):
-        step = int(pattern[2:] or 1)
-        return step > 0 and (day - 1) % step == 0
-    return day in {int(part) for part in pattern.split(",") if part.strip()}
 
 
 def plan(machine, exit_ip=None, pinned_exit=None, session=None, last_thawed_at=None, now=None,

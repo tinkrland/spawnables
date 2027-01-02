@@ -5072,12 +5072,16 @@ class TestTheThawKeepsThePairingAlive(unittest.TestCase):
 
     def test_the_schedule_is_host_side_and_its_longest_gap_fits_the_ceiling(self):
         said = self.thaw.cron()
-        self.assertIn("1,11,21", said["line"])
-        self.assertLessEqual(said["max_gap_days"], self.thaw.THAW_CEILING_DAYS,
-                             "a schedule whose worst gap is past the ceiling is a schedule that misses")
+        self.assertEqual(said["line"], "17 3 * * *", "a nightly tick, because a calendar cannot say ten days")
+        self.assertEqual(said["cadence_days"], 10, "the owner asked for ten and ten is what the gate opens at")
+        self.assertEqual(said["max_gap_days"], 11, "one missed night is the worst case, not the normal one")
+        self.assertLessEqual(said["max_gap_days"], self.thaw.THAW_CEILING_DAYS)
         self.assertLess(said["max_gap_days"], self.thaw.WHATSAPP_LOGOUT_DAYS)
-        self.assertEqual(said["runs_on"], "the host, not the guest",
-                         "duty's first fact: a guest timer cannot wake a sleeping guest")
+        self.assertEqual(said["runs_on"], "the host, not the guest")
+        timer = pathlib.Path("lifecycle/thaw.timer").read_text()
+        self.assertIn("OnCalendar=*-*-* 03:17:00", timer,
+                      "a day-of-month timer would double at the boundary, which is the pattern that gets noticed")
+        self.assertIn("RandomizedDelaySec=900", timer)
 
     def test_a_thaw_from_a_new_exit_is_refused_because_that_is_the_check_it_exists_to_avoid(self):
         said = self.thaw.plan("guest-1", exit_ip="203.0.113.9", pinned_exit="203.0.113.7", env=self.env,

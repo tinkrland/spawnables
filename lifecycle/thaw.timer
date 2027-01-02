@@ -1,10 +1,12 @@
 [Unit]
-Description=spawnables thaw every tenth day of the month
+Description=spawnables thaw: a nightly tick, gated to one wake every ten days
 
 [Timer]
-# day-of-month */10 gives gaps of 10, 10, 10 and 11 days across a year: the longest is 11, the ceiling
-# is 12, and whatsapp logs out at 14. the odd hour is deliberate: not a round minute anybody else picks
-OnCalendar=*-*-01/10 03:17:00
+# a day-of-month field cannot say every ten days without doubling at a month boundary, and doubling
+# thaws twice inside two days and then skips. so this ticks nightly at an odd minute and thaw.due()
+# decides: ten days opens the window, an early tick is a skip, and a missed night is caught the next
+# one, which lands the worst case at eleven days against a ceiling of twelve and a logout at fourteen
+OnCalendar=*-*-* 03:17:00
 Persistent=true
 RandomizedDelaySec=900
 

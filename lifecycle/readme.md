@@ -41,11 +41,10 @@ wake inside the window**, because it buys nothing and costs the session a login.
 already logged out**, because a thaw cannot bring that back: the honest output is "re-pair the phone",
 not a success line.
 
-the arithmetic is the part worth checking rather than trusting. days 1, 11 and 21 of the month give gaps
-of 8, 10 and 11 days across a year, so the longest is 11 and the ceiling is 12. fourteen is the logout.
-the margin is what a failed run spends, and `due()` says "late" out loud at twelve days instead of
-quietly trying again. `python -m spawnables.thaw` prints the plan; `--ran` records it.
-
-what none of this has done: kept a session alive. the fourteen-day logout is whatsapp's behaviour, and
-the thaw is the bet that a ten-day wake is inside it. `plan()["honest"]["verified"]` is false until
-somebody watches a session survive a fortnight on the strength of it.
+the arithmetic is the part worth checking rather than trusting, and the cadence is exactly ten days
+because the owner asked for ten. a day-of-month field cannot express that: `*/10` gives 1, 11, 21 and 31,
+and then the first of the next month, which is a wake one day after the last one and is precisely the
+pattern a pairing notices. so `lifecycle/thaw.timer` ticks every night at 03:17 and `due()` is the gate,
+with the state file as the clock. an early tick is a skip that costs nothing, and one missed night makes
+the gap eleven, which is inside the ceiling of twelve and still three days short of the logout at
+fourteen, so a miss leaves room to notice rather than a session already gone.
